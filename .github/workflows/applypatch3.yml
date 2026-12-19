@@ -1,0 +1,28 @@
+name: applypatch3
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          set -e
+          ZIP=$(ls xen2-patch3*.zip 2>/dev/null | head -1 || true)
+          if [ -z "$ZIP" ]; then echo "no patch present"; exit 0; fi
+          rm -rf /tmp/p && mkdir -p /tmp/p
+          unzip -o -q "$ZIP" -d /tmp/p
+          SRC=$(find /tmp/p -maxdepth 1 -mindepth 1 -type d | head -1)
+          cp -a "$SRC"/. .
+          rm -f xen2-patch3*.zip
+          rm -f .github/workflows/applypatch3.yml
+          git config user.name nexus1877
+          git config user.email nexus1877@users.noreply.github.com
+          git add -A
+          git commit -m "Use the new composer for Workers AI and parse bare JSON calls"
+          git push
