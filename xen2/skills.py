@@ -125,7 +125,7 @@ class SkillRegistry:
                 return skill
         return None
 
-    def index(self, max_chars: int = 2600) -> str:
+    def index(self, max_chars: int = 6400) -> str:
         lines: list[str] = []
         used = 0
         for skill in self.all():
