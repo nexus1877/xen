@@ -21,7 +21,10 @@ DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 class CloudflareProvider(Provider):
     name = "cloudflare"
-    supports_tools = True
+    # Workers AI's OpenAI-compatible endpoint does not return native tool_calls
+    # for the chat models on the free plan: the model writes the call as JSON in
+    # its text instead. The harness therefore uses its text tool protocol.
+    supports_tools = False
 
     def __init__(
         self,

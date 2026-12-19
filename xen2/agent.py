@@ -61,7 +61,48 @@ def parse_text_tool_calls(text: str) -> list[ToolCall]:
                 raw_arguments=json.dumps(arguments, ensure_ascii=False),
             )
         )
+    if calls:
+        return calls
+    for index, payload in enumerate(_bare_json_objects(text)):
+        name = str(payload.get("name") or "").strip()
+        if not name:
+            continue
+        arguments = payload.get("arguments") or payload.get("args") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                arguments = {"__raw__": arguments}
+        calls.append(
+            ToolCall(
+                id=f"text_bare_{index}",
+                name=name,
+                arguments=arguments if isinstance(arguments, dict) else {"value": arguments},
+                raw_arguments=json.dumps(arguments, ensure_ascii=False),
+            )
+        )
     return calls
+
+
+def _bare_json_objects(text: str) -> list[dict]:
+    found: list[dict] = []
+    decoder = json.JSONDecoder()
+    i = 0
+    while True:
+        i = text.find("{", i)
+        if i < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text[i:])
+        except json.JSONDecodeError:
+            i += 1
+            continue
+        if isinstance(obj, dict) and obj.get("name") and ("arguments" in obj or "args" in obj):
+            found.append(obj)
+            i += end
+        else:
+            i += 1
+    return found
 
 
 async def _noop(_: dict) -> None:
