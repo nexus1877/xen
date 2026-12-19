@@ -74,7 +74,7 @@ class FileRecord:
                 n=3,
             )
         )
-        return "".join(lines) if lines else "(no textual diff)"
+        return "".join(l if isinstance(l, str) else str(l) for l in lines) if lines else "(no textual diff)"
 
 
 @dataclass
