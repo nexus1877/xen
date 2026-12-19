@@ -57,6 +57,22 @@ def render_markdown(record: RunRecord) -> str:
     lines.append(record.summary or record.final_text or "_The run ended without a written summary._")
     lines.append("")
 
+    verifier_rows = [r for r in (record.rounds or []) if isinstance(r, dict) and r.get("verifier")]
+    if verifier_rows:
+        lines.append("## Verifier")
+        lines.append("")
+        for row in verifier_rows:
+            v = row.get("verifier") or {}
+            verdict = v.get("verdict", "?")
+            note = v.get("summary") or v.get("error") or ""
+            lines.append(f"- round {row.get('index', '?')}: **{verdict}**" + (f" — {note}" if note else ""))
+            for claim in (v.get("defects") or [])[:6]:
+                what = claim.get("what") or claim.get("claim") or ""
+                where = claim.get("where") or claim.get("evidence") or ""
+                if what:
+                    lines.append(f"  - unverified: {what}" + (f" ({where})" if where else ""))
+        lines.append("")
+
     if record.rounds:
         lines.extend(_rounds_section(record))
 

@@ -118,6 +118,23 @@ def parse_verdict(text: str) -> CriticVerdict:
                     "required_change": str(item.get("required_change") or item.get("fix") or "")[:400],
                 }
             )
+    if not defects:
+        for item in data.get("claims") or []:
+            if not isinstance(item, dict):
+                continue
+            status = str(item.get("status") or "").strip().lower()
+            if status and status != "unverified":
+                continue
+            claim = str(item.get("claim") or item.get("what") or "").strip()
+            if not claim:
+                continue
+            defects.append(
+                {
+                    "what": claim[:400],
+                    "where": str(item.get("evidence") or "")[:300],
+                    "required_change": str(data.get("required_change") or "")[:400],
+                }
+            )
     if verdict == "changes" and not defects:
         defects.append(
             {
@@ -140,6 +157,7 @@ class TeamAgent:
         planner: Provider,
         executor: Provider,
         critic: Provider,
+        verifier: Provider | None = None,
         kb=None,
     ):
         self.settings = settings
@@ -148,6 +166,7 @@ class TeamAgent:
         self.planner = planner
         self.executor = executor
         self.critic = critic
+        self.verifier = verifier
         self.kb = kb
         self._env = Environment(
             loader=FileSystemLoader(str(PROMPT_DIR)),
@@ -193,6 +212,26 @@ class TeamAgent:
             return None, error
         return parse_verdict(text), ""
 
+    async def _verify(self, task: str, plan: str, record: RunRecord) -> tuple[CriticVerdict | None, str]:
+        """Check the executor's claims against what the record shows actually happened."""
+        if self.verifier is None:
+            return None, "no verifier model is configured"
+        prompt = self._env.get_template("verifier.jinja").render(
+            task=task,
+            plan=plan or "(no plan was produced)",
+            summary=record.summary or record.final_text or "(the executor wrote no summary)",
+            files=_file_brief(record),
+            commands=_command_brief(record),
+            issues="\n".join(f"- {i}" for i in record.open_issues) or "- none recorded",
+            tests="\n".join(f"- {t}" for t in record.tests_run) or "- none recorded",
+        )
+        text, error = await self._ask(
+            self.verifier, [Message("user", prompt)], self.settings.critic_max_tokens
+        )
+        if error:
+            return None, error
+        return parse_verdict(text), ""
+
     # -- the loop ----------------------------------------------------------
     async def run(
         self,
@@ -214,6 +253,7 @@ class TeamAgent:
             "planner": self.settings.model_for("planner"),
             "executor": self.settings.model_for("executor"),
             "critic": self.settings.model_for("critic"),
+            "verifier": self.settings.model_for("verifier"),
         }
 
         plan, plan_error = await self._plan(task)
@@ -228,6 +268,7 @@ class TeamAgent:
 
         feedback = ""
         approved = False
+        verifier_sent_back = 0
         rounds = max(1, int(self.settings.critic_rounds))
 
         for index in range(1, rounds + 1):
@@ -294,8 +335,43 @@ class TeamAgent:
             )
 
             if verdict.verdict == "approve":
-                approved = True
-                break
+                await emit({"type": "round", "index": index, "phase": "verifier", "rounds": rounds})
+                v_verdict, v_error = await self._verify(task, plan, attempt)
+                if v_verdict is None:
+                    round_entry["verifier"] = {"verdict": "skipped", "error": v_error[:300]}
+                    record.notes.append(f"verifier skipped: {v_error[:200]}")
+                    await emit({"type": "notice", "text": record.notes[-1]})
+                    approved = True
+                    break
+                round_entry["verifier"] = v_verdict.as_dict()
+                await emit(
+                    {
+                        "type": "verifier",
+                        "index": index,
+                        "verdict": v_verdict.verdict,
+                        "claims": v_verdict.defects,
+                        "summary": v_verdict.summary,
+                    }
+                )
+                if v_verdict.verdict == "approve":
+                    approved = True
+                    break
+                if verifier_sent_back >= 1:
+                    record.open_issues.append(
+                        "the verifier still could not confirm the claims after one extra round: "
+                        + v_verdict.as_feedback()[:400]
+                    )
+                    break
+                verifier_sent_back += 1
+                feedback = (
+                    "The verifier could not confirm these claims against what the run record shows. "
+                    "Make each one true, or remove the claim from your summary:\n" + v_verdict.as_feedback()
+                )
+                record.notes.append(
+                    f"round {index}: verifier sent the run back with {len(v_verdict.defects)} unverified claim(s)"
+                )
+                await emit({"type": "notice", "text": record.notes[-1]})
+                continue
             if verdict.verdict == "unparsed":
                 record.open_issues.append(
                     f"round {index}: the critic's reply could not be parsed, so the review loop stopped"

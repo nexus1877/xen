@@ -85,6 +85,7 @@ def make_runner(mode: str):
             planner=build_provider(settings, role="planner"),
             executor=build_provider(settings, role="executor"),
             critic=build_provider(settings, role="critic"),
+            verifier=build_provider(settings, role="verifier"),
             kb=kb,
         )
     return Agent(build_provider(settings, role="executor"), registry, skills, settings, kb=kb)
@@ -137,6 +138,7 @@ async def health() -> JSONResponse:
                 "planner": settings.model_for("planner"),
                 "executor": settings.model_for("executor"),
                 "critic": settings.model_for("critic"),
+                "verifier": settings.model_for("verifier"),
             },
             "skills": len(skills.names()),
             "tools": registry.names(),
