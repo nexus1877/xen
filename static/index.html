@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Xen">
+<meta name="description" content="Talk to Xen, a 1.25M parameter model running on this server.">
+<title>Xen</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">X</span>
+      <span class="who">
+        <span class="name">Xen</span>
+        <span class="sub" id="modelLine">connecting…</span>
+      </span>
+    </div>
+    <div class="tools">
+      <button id="kbToggle" class="ghost on" type="button" aria-pressed="true" title="Show passages from the knowledge base">KB</button>
+      <button id="clearBtn" class="ghost" type="button" title="Clear this conversation">Clear</button>
+    </div>
+  </header>
+
+  <main id="log" class="log" aria-live="polite">
+    <section id="empty" class="empty">
+      <div class="wordmark">Xen</div>
+      <p class="lede" id="emptyLine">Loading the local checkpoint…</p>
+      <div class="chips" id="chips">
+        <button class="chip" type="button" data-say="عامل ايه">عامل ايه</button>
+        <button class="chip" type="button" data-say="اكتب دالة Luau تتحقق من صحة رقم">اكتب دالة Luau</button>
+        <button class="chip" type="button" data-say="what is a closure">what is a closure</button>
+      </div>
+      <p class="note">Runs on this server. No hosted model, no API key.</p>
+    </section>
+  </main>
+
+  <form id="composer" class="composer" autocomplete="off">
+    <div class="box">
+      <textarea id="input" rows="1" placeholder="Send a message…" enterkeyhint="send" dir="auto"></textarea>
+      <div class="row">
+        <span class="hint" id="hint">Enter to send</span>
+        <button id="send" class="send" type="submit" aria-label="Send">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V5M12 5l-6 6M12 5l6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="stop" class="send stop" type="button" aria-label="Stop" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
