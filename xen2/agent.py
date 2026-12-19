@@ -155,7 +155,7 @@ class Agent:
             if usage:
                 record.add_usage(usage)
 
-            text = "".join(text_parts)
+            text = "".join(p if isinstance(p, str) else str(p) for p in text_parts)
             if not self.provider.supports_tools:
                 calls.extend(parse_text_tool_calls(text))
                 text = TOOL_BLOCK_RE.sub("", text).strip()

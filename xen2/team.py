@@ -170,7 +170,7 @@ class TeamAgent:
                     error = event.error
         except Exception as exc:  # noqa: BLE001 - a provider crash is a fact to report
             error = f"{type(exc).__name__}: {exc}"
-        return "".join(parts).strip(), error
+        return "".join(p if isinstance(p, str) else str(p) for p in parts).strip(), error
 
     async def _plan(self, task: str) -> tuple[str, str]:
         prompt = self._env.get_template("planner.jinja").render(task=task, max_steps=self.settings.max_steps)

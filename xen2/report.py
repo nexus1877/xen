@@ -139,7 +139,7 @@ def render_markdown(record: RunRecord) -> str:
         else:
             lines.append(f"{step.index}. **{step.kind}** · {step.detail[:160]}")
     lines.append("")
-    return "\n".join(lines)
+    return "\n".join(l if isinstance(l, str) else str(l) for l in lines)
 
 
 def _rounds_section(record: RunRecord) -> list[str]:
