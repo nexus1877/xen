@@ -314,24 +314,25 @@
   .composer textarea::placeholder { color: #6b6f76; }
   .composer-row { display: flex; align-items: center; gap: 8px; }
   .composer-row .grow { flex: 1; }
-  .clip {
-    display: inline-flex; align-items: center; gap: 0; height: 32px; padding: 0 8px;
-    background: transparent; border: none; color: #8b9097; border-radius: 999px;
+  .composer-row .clip {
+    display: inline-flex; align-items: center; height: 32px; padding: 0 9px;
+    background: transparent; border: none; color: #8b9097; border-radius: 999px; font-size: 12.5px;
   }
-  .clip:hover { background: #17171a; color: #d7dade; }
-  .clip .clip-label { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0; transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease; font-size: 12.5px; }
-  .clip:hover .clip-label { max-width: 60px; opacity: 1; margin-left: 6px; }
-  .project {
+  .composer-row .clip:hover { background: #17171a; color: #d7dade; }
+  .composer-row .clip .clip-label { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
+    transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease; }
+  .composer-row .clip:hover .clip-label { max-width: 60px; opacity: 1; margin-left: 6px; }
+  .composer-row .project {
     display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
     background: transparent; color: #9aa0a8; border: 1px dashed #3a3a40; border-radius: 999px;
-    font-size: 12.5px;
+    font-size: 12.5px; font-weight: 500;
   }
-  .project:hover { color: #e6e8eb; border-color: #4c4c54; }
-  .composer .send {
+  .composer-row .project:hover { color: #e6e8eb; border-color: #4c4c54; }
+  .composer-row .send {
     display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px;
     background: #1c1c1f; color: #6b6f76; border: none; transition: background .15s ease, color .15s ease;
   }
-  .composer .send.ready { background: #f6f7f8; color: #0a0a0b; }
+  .composer-row .send.ready { background: #f6f7f8; color: #0a0a0b; }
   .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 12px 0 2px; }
   .pills button {
     display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px;
@@ -341,7 +342,7 @@
   .pills button:hover { color: #f2f3f5; border-color: #3a3a40; }
   .pills svg { opacity: .8; }
   .pills.hidden { display: none; }
-  .empty { padding: 8vh 6px 4vh; }
+  .empty { padding: 9vh 6px 3vh; }
   .empty h1 { font-size: 30px; letter-spacing: -0.02em; text-align: center; margin: 0 0 12px; }
   .empty p { text-align: center; margin: 0 auto; max-width: 430px; }
 </style>
@@ -514,13 +515,13 @@ function showEmptyState() {
   box.appendChild(el('h1', '', 'What are we building?'));
   box.appendChild(el('p', '', 'Xen plans, writes the files, runs the code, and a second model reviews the result before it calls it done.'));
   transcriptEl.appendChild(box);
-  if (typeof syncPills === 'function') syncPills();
+  syncPills();
 }
 
 function addUserTurn(text) {
   const empty = transcriptEl.querySelector('.empty');
   if (empty) empty.remove();
-  if (typeof syncPills === 'function') syncPills();
+  syncPills();
   const turn = el('div', 'turn user');
   turn.appendChild(el('div', 'who', 'you'));
   turn.appendChild(el('div', 'bubble', text));
@@ -856,51 +857,9 @@ async function sendMessage(text) {
   } finally {
     state.busy = false;
     sendEl.disabled = false;
-    if (typeof syncPills === 'function') syncPills();
-    if (typeof syncSend === 'function') syncSend();
-    const PILLS = [
-  ['Explain a repo', 'M4 5h16M4 12h10M4 19h7', 'Read this repository and explain how it is put together: the entry points, the main modules and the data flow.'],
-  ['Fix a bug', 'M12 3v3m0 12v3M3 12h3m12 0h3M6.5 6.5l2 2m7 7l2 2m0-11l-2 2m-7 7l-2 2', 'Find and fix the bug in this code, then run the tests to prove the fix works.'],
-  ['Write a test', 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', 'Write a thorough test suite for this code, run it, and fix anything it catches.'],
-  ['Build a page', 'M3 4h18v16H3zM3 9h18M9 21V9', 'Build a responsive web page for this idea, with clean HTML and CSS, and show me how it looks.'],
-  ['Obfuscated code', 'M8 6l-5 6 5 6M16 6l5 6-5 6', 'Analyse this obfuscated Luau code: deobfuscate it, explain what it does and flag anything dangerous.'],
-];
-const pillsEl = $('pills');
-function renderPills() {
-  pillsEl.innerHTML = '';
-  for (const [label, path, prompt] of PILLS) {
-    const btn = el('button', '');
-    btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>';
-    btn.appendChild(document.createTextNode(label));
-    btn.onclick = () => {
-      inputEl.value = prompt;
-      inputEl.style.height = 'auto';
-      inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px';
-      syncSend();
-      inputEl.focus();
-    };
-    pillsEl.appendChild(btn);
-  }
-}
-function syncPills() {
-  pillsEl.classList.toggle('hidden', state.busy || !transcriptEl.querySelector('.empty'));
-}
-renderPills();
-syncSend();
-syncPills();
-
-$('attachBtn').onclick = () => {
-  inputEl.focus();
-  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + '[attach: ';
-  syncSend();
-};
-$('projectBtn').onclick = () => {
-  inputEl.focus();
-  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + 'In project: ';
-  syncSend();
-};
-
-inputEl.focus();
+    syncPills();
+    syncSend();
+    inputEl.focus();
     loadRuns();
   }
 }
@@ -968,6 +927,51 @@ loadConfig();
 loadRuns();
 setInterval(loadRuns, 20000);
 inputEl.focus();
+
+/* ---------- composer pills ---------- */
+var PILLS = [
+  ['Explain a repo', 'M4 5h16M4 12h10M4 19h7', 'Read this repository and explain how it is put together: the entry points, the main modules and the data flow.'],
+  ['Fix a bug', 'M12 3v3m0 12v3M3 12h3m12 0h3M6.5 6.5l2 2m7 7l2 2m0-11l-2 2m-7 7l-2 2', 'Find and fix the bug in this code, then run the tests to prove the fix works.'],
+  ['Write a test', 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', 'Write a thorough test suite for this code, run it, and fix anything it catches.'],
+  ['Build a page', 'M3 4h18v16H3zM3 9h18M9 21V9', 'Build a responsive web page for this idea, with clean HTML and CSS, and show me how it looks.'],
+  ['Obfuscated code', 'M8 6l-5 6 5 6M16 6l5 6-5 6', 'Analyse this obfuscated Luau code: deobfuscate it, explain what it does and flag anything dangerous.']
+];
+function renderPills() {
+  var box = document.getElementById('pills');
+  if (!box) return;
+  box.innerHTML = '';
+  PILLS.forEach(function (row) {
+    var btn = document.createElement('button');
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + row[1] + '"/></svg>';
+    btn.appendChild(document.createTextNode(row[0]));
+    btn.onclick = function () {
+      inputEl.value = row[2];
+      inputEl.style.height = 'auto';
+      inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px';
+      syncSend();
+      inputEl.focus();
+    };
+    box.appendChild(btn);
+  });
+}
+function syncPills() {
+  var box = document.getElementById('pills');
+  if (!box) return;
+  box.classList.toggle('hidden', state.busy || !transcriptEl.querySelector('.empty'));
+}
+renderPills();
+syncSend();
+syncPills();
+var attachBtn = document.getElementById('attachBtn');
+if (attachBtn) attachBtn.onclick = function () {
+  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + '[attach: ';
+  syncSend(); inputEl.focus();
+};
+var projectBtn = document.getElementById('projectBtn');
+if (projectBtn) projectBtn.onclick = function () {
+  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + 'In project: ';
+  syncSend(); inputEl.focus();
+};
 </script>
 </body>
 </html>
