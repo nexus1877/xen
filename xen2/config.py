@@ -51,6 +51,7 @@ class Settings:
     planner_model: str = "@cf/zai-org/glm-5.3"
     executor_model: str = "@cf/zai-org/glm-5.3"
     critic_model: str = "@cf/openai/gpt-oss-120b"
+    verifier_model: str = "@cf/mistralai/mistral-small-3.1-24b-instruct"
     critic_rounds: int = 3
     critic_max_tokens: int = 900
 
@@ -124,6 +125,7 @@ class Settings:
             "planner_model": self.model_for("planner"),
             "executor_model": self.model_for("executor"),
             "critic_model": self.model_for("critic"),
+            "verifier_model": self.model_for("verifier"),
             "critic_rounds": self.critic_rounds,
             "workspace": str(self.workspace),
             "max_steps": self.max_steps,
@@ -139,6 +141,7 @@ class Settings:
                 "planner": self.planner_model,
                 "executor": self.executor_model,
                 "critic": self.critic_model,
+                "verifier": self.verifier_model,
             }.get(role, self.executor_model)
         if name == "openai":
             return self.openai_model
@@ -172,6 +175,7 @@ def load_settings(**overrides) -> Settings:
         planner_model=_env("XEN_PLANNER_MODEL", "@cf/zai-org/glm-5.3"),
         executor_model=_env("XEN_EXECUTOR_MODEL", "@cf/zai-org/glm-5.3"),
         critic_model=_env("XEN_CRITIC_MODEL", "@cf/openai/gpt-oss-120b"),
+        verifier_model=_env("XEN_VERIFIER_MODEL", "@cf/mistralai/mistral-small-3.1-24b-instruct"),
         critic_rounds=_int("XEN_CRITIC_ROUNDS", 3),
         memory_limit_mb=_int("XEN_MEMORY_LIMIT_MB", 320),
         max_output_chars=_int("XEN_MAX_OUTPUT_CHARS", 8000),
