@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: xen
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: XEN_MAX_TOKENS
+        value: "160"
+      - key: XEN_TEMPERATURE
+        value: "0.7"
+      - key: XEN_TOP_P
+        value: "0.95"
