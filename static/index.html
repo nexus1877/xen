@@ -297,6 +297,53 @@
     #rhStats { white-space: nowrap; }
     .report-btn { white-space: nowrap; padding: 5px 10px; }
   }
+
+  /* ---------- composer v2 ---------- */
+  .composer {
+    display: block; background: #0a0a0b; border: 1px solid #232326; border-radius: 22px;
+    padding: 12px 12px 10px; transition: border-color .15s ease;
+  }
+  .composer:focus-within { border-color: #34343a; }
+  .composer textarea {
+    display: block; width: 100%; box-sizing: border-box; min-height: 60px; max-height: 200px;
+    resize: none; overflow: hidden; border: none; outline: none; box-shadow: none;
+    background: transparent; color: #f2f3f5; font: inherit; font-size: 15.5px; line-height: 1.5;
+    padding: 4px 2px 8px; scrollbar-width: none;
+  }
+  .composer textarea::-webkit-scrollbar { display: none; }
+  .composer textarea::placeholder { color: #6b6f76; }
+  .composer-row { display: flex; align-items: center; gap: 8px; }
+  .composer-row .grow { flex: 1; }
+  .clip {
+    display: inline-flex; align-items: center; gap: 0; height: 32px; padding: 0 8px;
+    background: transparent; border: none; color: #8b9097; border-radius: 999px;
+  }
+  .clip:hover { background: #17171a; color: #d7dade; }
+  .clip .clip-label { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0; transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease; font-size: 12.5px; }
+  .clip:hover .clip-label { max-width: 60px; opacity: 1; margin-left: 6px; }
+  .project {
+    display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+    background: transparent; color: #9aa0a8; border: 1px dashed #3a3a40; border-radius: 999px;
+    font-size: 12.5px;
+  }
+  .project:hover { color: #e6e8eb; border-color: #4c4c54; }
+  .composer .send {
+    display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px;
+    background: #1c1c1f; color: #6b6f76; border: none; transition: background .15s ease, color .15s ease;
+  }
+  .composer .send.ready { background: #f6f7f8; color: #0a0a0b; }
+  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 12px 0 2px; }
+  .pills button {
+    display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px;
+    background: transparent; border: 1px solid #26262a; border-radius: 999px;
+    color: #8b9097; font-size: 12.5px; transition: color .15s ease, border-color .15s ease;
+  }
+  .pills button:hover { color: #f2f3f5; border-color: #3a3a40; }
+  .pills svg { opacity: .8; }
+  .pills.hidden { display: none; }
+  .empty { padding: 8vh 6px 4vh; }
+  .empty h1 { font-size: 30px; letter-spacing: -0.02em; text-align: center; margin: 0 0 12px; }
+  .empty p { text-align: center; margin: 0 auto; max-width: 430px; }
 </style>
 </head>
 <body>
@@ -345,10 +392,24 @@
           <button class="mode" data-mode="single" id="modeSingle">1 model</button>
           <span class="mode-models" id="modeModels"></span>
         </div>
-        <div class="composer">
-          <textarea id="input" rows="1" placeholder="Ask Xen to build something…" enterkeyhint="send"></textarea>
-          <button id="send">Run</button>
+        <div class="composer" id="composerCard">
+          <textarea id="input" rows="2" placeholder="Ask Xen to build something…" enterkeyhint="send"></textarea>
+          <div class="composer-row">
+            <button type="button" class="clip" id="attachBtn" aria-label="Attach a file">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.2-9.19a4 4 0 0 1 5.65 5.66l-9.2 9.19a2 2 0 0 1-2.82-2.83l8.49-8.48"/></svg>
+              <span class="clip-label">Attach</span>
+            </button>
+            <span class="grow"></span>
+            <button type="button" class="project" id="projectBtn">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Project
+            </button>
+            <button type="button" id="send" class="send" aria-label="Send" disabled>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
         </div>
+        <div class="pills" id="pills"></div>
         <div class="hint">Enter to send · Shift+Enter for a new line</div>
       </div>
     </div>
@@ -452,25 +513,14 @@ function showEmptyState() {
   const box = el('div', 'empty');
   box.appendChild(el('h1', '', 'What are we building?'));
   box.appendChild(el('p', '', 'Xen plans, writes the files, runs the code, and a second model reviews the result before it calls it done.'));
-  const suggestions = el('div', 'suggestions');
-  const prompts = [
-    ['Search CLI + test', 'Write a Python CLI that searches data.csv by keyword, rank the results, add a test, run it and fix any failure.'],
-    ['Luau debug script', 'Write a Luau script for Roblox that logs every RemoteEvent the client fires, and explain how to run it.'],
-    ['FastAPI service', 'Build a small FastAPI service with a /health route and one JSON endpoint, add a pytest test, and run it.'],
-    ['Inspect workspace', 'Look at the workspace, tell me what is there, and suggest the three highest-value things to build next.'],
-  ];
-  for (const [label, prompt] of prompts) {
-    const btn = el('button', '', label);
-    btn.onclick = () => sendMessage(prompt);
-    suggestions.appendChild(btn);
-  }
-  box.appendChild(suggestions);
   transcriptEl.appendChild(box);
+  if (typeof syncPills === 'function') syncPills();
 }
 
 function addUserTurn(text) {
   const empty = transcriptEl.querySelector('.empty');
   if (empty) empty.remove();
+  if (typeof syncPills === 'function') syncPills();
   const turn = el('div', 'turn user');
   turn.appendChild(el('div', 'who', 'you'));
   turn.appendChild(el('div', 'bubble', text));
@@ -806,7 +856,51 @@ async function sendMessage(text) {
   } finally {
     state.busy = false;
     sendEl.disabled = false;
-    inputEl.focus();
+    if (typeof syncPills === 'function') syncPills();
+    if (typeof syncSend === 'function') syncSend();
+    const PILLS = [
+  ['Explain a repo', 'M4 5h16M4 12h10M4 19h7', 'Read this repository and explain how it is put together: the entry points, the main modules and the data flow.'],
+  ['Fix a bug', 'M12 3v3m0 12v3M3 12h3m12 0h3M6.5 6.5l2 2m7 7l2 2m0-11l-2 2m-7 7l-2 2', 'Find and fix the bug in this code, then run the tests to prove the fix works.'],
+  ['Write a test', 'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', 'Write a thorough test suite for this code, run it, and fix anything it catches.'],
+  ['Build a page', 'M3 4h18v16H3zM3 9h18M9 21V9', 'Build a responsive web page for this idea, with clean HTML and CSS, and show me how it looks.'],
+  ['Obfuscated code', 'M8 6l-5 6 5 6M16 6l5 6-5 6', 'Analyse this obfuscated Luau code: deobfuscate it, explain what it does and flag anything dangerous.'],
+];
+const pillsEl = $('pills');
+function renderPills() {
+  pillsEl.innerHTML = '';
+  for (const [label, path, prompt] of PILLS) {
+    const btn = el('button', '');
+    btn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + path + '"/></svg>';
+    btn.appendChild(document.createTextNode(label));
+    btn.onclick = () => {
+      inputEl.value = prompt;
+      inputEl.style.height = 'auto';
+      inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px';
+      syncSend();
+      inputEl.focus();
+    };
+    pillsEl.appendChild(btn);
+  }
+}
+function syncPills() {
+  pillsEl.classList.toggle('hidden', state.busy || !transcriptEl.querySelector('.empty'));
+}
+renderPills();
+syncSend();
+syncPills();
+
+$('attachBtn').onclick = () => {
+  inputEl.focus();
+  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + '[attach: ';
+  syncSend();
+};
+$('projectBtn').onclick = () => {
+  inputEl.focus();
+  inputEl.value = (inputEl.value ? inputEl.value.replace(/\s*$/, ' ') : '') + 'In project: ';
+  syncSend();
+};
+
+inputEl.focus();
     loadRuns();
   }
 }
@@ -838,9 +932,16 @@ sendEl.onclick = () => sendMessage(inputEl.value);
 inputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(inputEl.value); }
 });
+function syncSend() {
+  const ready = inputEl.value.trim().length > 0 && !state.busy;
+  sendEl.classList.toggle('ready', ready);
+  sendEl.disabled = !ready;
+}
+
 inputEl.addEventListener('input', () => {
   inputEl.style.height = 'auto';
-  inputEl.style.height = Math.min(inputEl.scrollHeight, 132) + 'px';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px';
+  syncSend();
 });
 
 /* iOS: keep the composer above the keyboard */
