@@ -8,11 +8,37 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: DATABASE_URL
+      # The brain. Workers AI runs on Cloudflare, so the 512 MB box only runs
+      # the harness and never loads a model.
+      - key: XEN_PROVIDER
+        value: cloudflare
+      - key: CLOUDFLARE_ACCOUNT_ID
         sync: false
-      - key: XEN_MAX_TOKENS
-        value: "160"
-      - key: XEN_TEMPERATURE
-        value: "0.7"
-      - key: XEN_TOP_P
-        value: "0.95"
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      # Multi-model thinking: planner + executor on GLM, critic on gpt-oss.
+      # Set XEN_MODE=single to spend a third of the neurons.
+      - key: XEN_MODE
+        value: multi
+      - key: XEN_PLANNER_MODEL
+        value: "@cf/zai-org/glm-5.3"
+      - key: XEN_EXECUTOR_MODEL
+        value: "@cf/zai-org/glm-5.3"
+      - key: XEN_CRITIC_MODEL
+        value: "@cf/openai/gpt-oss-120b"
+      - key: XEN_CRITIC_ROUNDS
+        value: "3"
+      - key: XEN_CF_MODEL
+        value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+      # Loop and sandbox limits that fit a free instance.
+      - key: XEN_MAX_STEPS
+        value: "20"
+      - key: XEN_MEMORY_LIMIT_MB
+        value: "280"
+      - key: XEN_TOOL_TIMEOUT
+        value: "60"
+      - key: XEN_BROWSER_BACKEND
+        value: http
+      # Optional: one shared secret in front of the app.
+      - key: XEN_APP_TOKEN
+        sync: false

@@ -1,99 +1,221 @@
-# Xen on Render
+# Xen 2.0
 
-A phone-friendly chat app for Xen, the 1.25M parameter checkpoint, running on a free Render web service. No hosted model, no API key. The model, the backend and the page all live in this folder.
+An agent harness that writes code, runs it, reads the output, and fixes what
+breaks. It runs on Render's free tier because the model lives on Cloudflare
+Workers AI and the box only runs the harness.
 
-UI reference: **Agent Chat by 21st** — https://21st.dev/@21st/components/agent-chat (the message list + composer shell, rebuilt as plain HTML/CSS/JS so there is no Node build step on a free instance).
+| Chat (mobile) | Run report |
+| --- | --- |
+| ![chat](docs/chat-mobile.png) | ![report](docs/report.png) |
 
-## What is in here
+Replies follow the user's language; code, commands and file names stay English.
+
+## What it actually does
 
 ```
-app.py                     FastAPI app: static page, SSE chat stream, knowledge base endpoint
-xen_model.py               numpy loader + sampler for the .npz checkpoint (no torch, no GPU)
-db.py                      Supabase/Postgres full text search, with schema introspection
-models/xen-mix-5281595e.npz   the checkpoint: 1,245,696 params, char level, vocab 138, context 160
-static/index.html          the chat page
-static/styles.css          dark, mobile first
-static/app.js              streaming, history in localStorage, clear, stop
-static/manifest.webmanifest, static/icon.svg   add-to-home-screen icon and manifest
-requirements.txt, Dockerfile, render.yaml      deployment
+you: "write a search CLI over data.csv, test it, fix what breaks"
+  → plans in one line
+  → load_skill(["python", "debugging"])
+  → write_file data.csv
+  → write_file search.py
+  → run_shell python3 search.py --query "roblox script"   → exit 1, KeyError
+  → edit_file  Title → title
+  → run_shell (same command)                              → exit 0
+  → write_file test_search.py
+  → run_shell python3 test_search.py                      → exit 0
+  → finish(summary, tests_run, open_issues)
+  → run report: every file diffed, every command with its exit code
+```
+
+The report is built from the execution record, not from the model's memory. If
+the model says a test passed, the record shows the command and its exit code, or
+the report flags the claim as unproven.
+
+## What came from Strix
+
+[usestrix/strix](https://github.com/usestrix/strix) (Apache-2.0) is the model for
+the architecture. The patterns taken:
+
+| Strix pattern | In Xen |
+| --- | --- |
+| `SKILL.md` knowledge packs loaded on demand | `xen2/skills.py` + `xen2/skills/*/SKILL.md`, `load_skill` tool |
+| Skill index in the prompt, bodies pulled in later | `prompt.py`, `system_prompt.jinja` |
+| Jinja system prompt assembled per run | `xen2/prompts/system_prompt.jinja` |
+| Agent factory / tool wiring in one place | `xen2/app.py` builds provider + registry + skills once |
+| Sandbox with resource limits | `xen2/tools/sandbox.py` (RLIMIT_AS, RLIMIT_CPU, process group kill) |
+| Browser + proxy inspection + terminal as tools | `browse`, `http_request`, `proxy_log/view/replay`, `run_shell` |
+| Structured report of what the run did | `xen2/report.py` |
+| Coverage/closure discipline | `Agent.verify()` turns unproven claims into open issues |
+
+No Strix code was copied. Its dependencies (`openai-agents`, `litellm`, Docker
+sandboxing, a Go TUI) do not fit a 512 MB instance, so the equivalents are
+written fresh against plain `httpx` and the standard library.
+
+## Multi-model thinking (planner / executor / critic)
+
+`XEN_MODE=multi` (the default) runs three roles:
+
+| Role | Model (config, not hardcoded) | Job |
+| --- | --- | --- |
+| Planner | `XEN_PLANNER_MODEL` = `@cf/zai-org/glm-5.3` | writes the plan: files, order, how to verify, traps |
+| Executor | `XEN_EXECUTOR_MODEL` = `@cf/zai-org/glm-5.3` | drives the tools and writes the code |
+| Critic | `XEN_CRITIC_MODEL` = `@cf/openai/gpt-oss-120b` | no tools, no code: reviews the diffs, the commands and the exit codes, and returns JSON defects or an approval |
+
+The loop: executor works -> critic reviews -> executor repairs the named defects
+-> critic reviews again, up to `XEN_CRITIC_ROUNDS` (default 3). Every round, every
+verdict and every defect is in the report, and each defect names the file and the
+required change.
+
+`XEN_MODE=single` runs one model. It is a real switch, not a label: the three-model
+mode spends the Workers AI daily neuron allowance roughly three times faster. If
+the allowance runs out mid-run the team degrades to one model, keeps the work that
+was already done, and says so in the UI (a notice in the transcript) and at the
+top of the report.
+
+The mode can also be chosen per run from the composer: `3 models` / `1 model`.
+
+## The UI
+
+One HTML file, no build step:
+
+- App shell with a sidebar of past runs (task, status dot, rounds, time). Click one
+  to replay its transcript from the saved event stream and open its report. On
+  mobile the sidebar is a drawer.
+- Run header: status, model mode, turns, elapsed time, report link.
+- Streaming transcript with separate visual states: thinking text (muted), tool
+  cards (running / ok / failed, expanding to the real input and output), plan
+  card, round dividers, critic verdict cards, and the final summary.
+- Report page: typography, colourised diffs, commands with exit codes, the
+  critic's verdicts per round, open issues.
+- PWA: manifest, icons, service worker that caches the shell and never a run.
+  `visualViewport` handling keeps the composer above the iOS keyboard.
+
+## Layout
+
+```
+xen2/
+  app.py            FastAPI: chat UI, SSE stream, run reports
+  agent.py          plan → act → observe → verify loop
+  config.py         all settings from the environment
+  skills.py         skill discovery, index, on-demand loading
+  prompt.py         jinja system prompt assembly
+  prompts/          system_prompt.jinja
+  skills/           7 skill packs (luau-roblox, obfuscated-code, python,
+                    web-apps, git, debugging, ai-apps)
+  providers/
+    base.py         Message / ToolCall / StreamEvent, the only vocabulary
+    cloudflare.py   Workers AI (OpenAI-compatible endpoint, function calling)
+    openai_compat.py OpenAI, OpenRouter, Groq, vLLM, llama.cpp server
+    local_gguf.py   llama-cpp-python, offline fallback
+    openai_stream.py one SSE reader for all of the above
+    stub.py         scripted provider: the harness with no model at all
+  tools/
+    sandbox.py      run_shell, run_python (capped, scrubbed, killed on timeout)
+    files.py        read/write/edit/apply_patch/glob/grep
+    web.py          http_request, browse, proxy_log/view/replay
+    kb.py           SQLite FTS5 knowledge base
+    core.py         load_skill, note, list_notes, finish
+  report.py         markdown report + HTML
+  runrecord.py      the record every tool writes to
+static/index.html   the whole UI: one file, no build step
+tests/test_xen.py   end-to-end proof with the stub provider
+Dockerfile, render.yaml, requirements.txt
 ```
 
 ## Run it locally
 
 ```bash
+python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
-export DATABASE_URL="postgresql://..."      # optional, the chat works without it
-python3 -m uvicorn app:app --host 127.0.0.1 --port 8000
+
+# 1) no key at all: the stub provider proves the harness works
+XEN_PROVIDER=stub uvicorn xen2.app:app --port 8000
+
+# 2) with Workers AI
+export CLOUDFLARE_ACCOUNT_ID=...
+export CLOUDFLARE_API_TOKEN=...
+uvicorn xen2.app:app --port 8000
 ```
 
-Open http://127.0.0.1:8000. `GET /api/health` reports the loaded model or the exact load error.
+Open http://127.0.0.1:8000. Check http://127.0.0.1:8000/api/health for the live
+provider, model, skill count and tool list.
 
-## Deploy on Render (free)
+Run the tests:
 
-1. Push this folder to a GitHub repo (the checkpoint is 4.9 MB, under GitHub's file limit).
-2. Render dashboard → **New** → **Web Service** → connect that repo.
-3. Name it `xen`. Language: **Docker** (Render picks up the `Dockerfile` automatically). Region: **Frankfurt** (closest free region to the Supabase project in eu-west-1). Instance type: **Free**.
-4. Health check path: `/api/health`.
-5. Environment variables:
-   | key | value |
-   | --- | --- |
-   | `DATABASE_URL` | your Supabase **pooler** connection string, `postgresql://postgres.<ref>:<password>@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=require` |
-   | `XEN_MAX_TOKENS` | `160` (raise it for longer replies, costs time) |
-   | `XEN_TEMPERATURE` | `0.7` |
-   | `XEN_TOP_P` | `0.95` |
-6. **Create Web Service**. First build is about 2 minutes (pip install). When the log says `Application startup complete`, open the URL.
-
-`render.yaml` in this folder does the same thing as a Blueprint: Render → **New** → **Blueprint** → pick the repo. It leaves `DATABASE_URL` blank on purpose (`sync: false`), so you fill it in the dashboard once and it is never in git.
-
-On the phone: open the URL in Chrome or Safari, then **Share → Add to Home Screen**. It opens full screen with the dark theme.
-
-## What is slow, honestly
-
-Measured in my sandbox on one core: model load 11 ms, and 36 generated characters in 0.10 s (about 360 chars/s). Render's free instance gets 0.1 CPU, so expect roughly **10 to 30 times slower**, i.e. a 160 character reply lands in about **5 to 15 seconds**, streamed a character at a time so you see it working. Two other free-tier facts:
-
-- The service sleeps after 15 minutes idle. The next request takes about 50 seconds to wake it. The page shows the typing dots while that happens.
-- One generation at a time. A second message while Xen is answering gets a clear "still answering" error instead of a frozen page. That is deliberate on a single tenth of a core.
-
-RAM: the checkpoint is 4.9 MB of float32 and the whole process measured 79 MB resident, so it fits in the 512 MB free limit with room to spare.
-
-## The model
-
-`models/xen-mix-5281595e.npz` is his Xen 1.1 checkpoint: 6 layers, 4 heads, d=128, MLP 512, char level with 138 symbols (Latin, digits, punctuation and Arabic), 160 character context, step 820, last training loss 0.949, trained on the mixed Luau + dialogue corpus.
-
-It is a 1.25M parameter char model. It produces short, rough, sometimes wrong text. It is not a chat assistant and it will not write you a working obfuscator. What it does prove is the whole path: a real checkpoint, loaded once at startup, generating token by token into a page on his phone.
-
-The prompt format is Xen's own, from `xen-d043276a.py`: `### SYSTEM` / `### USER` / `### ASSISTANT` blocks. Because the checkpoint context is 160 characters (under Xen's 600 character threshold), the app sends Xen's one-line system prompt — `You are Xen, a coding agent on your machine.` — not the full agent prompt. That is his logic, not mine.
-
-To swap in a bigger checkpoint, drop a `.npz` with the same `meta` record next to it and set `XEN_MODEL_PATH`. The loader reads `V, T, d, H, L, F` from `meta`, so any model trained with the same script works. A bigger context makes multi-turn history useful; at 160 characters the app is effectively answering one message at a time.
-
-## The knowledge base
-
-`POST /api/kb` with `{"q": "luau generic function", "limit": 4}` queries the Supabase database he already loaded (1,552 documents, 37,052 chunks). It does not assume a schema: on the first call it reads `information_schema` for `public.chunks` and `public.documents`, finds the text column, the `tsvector` column if there is one, the foreign key to `documents`, and the url/title columns. Then it runs
-
-```sql
-select d.url, d.title, left(c.content, 900), ts_rank_cd(c.fts, websearch_to_tsquery('english', %(q)s))
-from chunks c left join documents d on d.id = c.document_id
-where c.fts @@ websearch_to_tsquery('english', %(q)s)
-order by rank desc limit %(limit)s
+```bash
+python3 -m pytest -q tests/
 ```
 
-If the indexed `tsvector` returns nothing it recomputes `to_tsvector('english', content)` on the fly, and if that also returns nothing it falls back to a substring match on the longest word. Errors come back as JSON, never as a hang, so the page can say "knowledge base not connected" instead of pretending.
+A real report from the stub run is in `docs/sample-run-report.md`, and the run
+itself is reproducible: the stub provider's tool calls are executed for real in
+a temporary workspace.
 
-The page calls this after every reply and shows the top 3 passages under the answer in a collapsible block. Toggle the **KB** button in the header to turn it off.
+## Environment
 
-## API
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `XEN_PROVIDER` | `auto` | `auto`, `cloudflare`, `openai`, `local`, `stub` |
+| `CLOUDFLARE_ACCOUNT_ID` | – | Cloudflare account id |
+| `CLOUDFLARE_API_TOKEN` | – | token with Workers AI permission |
+| `XEN_CF_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Workers AI model |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `XEN_OPENAI_MODEL` | – | any OpenAI-compatible endpoint |
+| `XEN_LOCAL_MODEL` | – | path to a `.gguf` for offline use |
+| `XEN_MAX_STEPS` | `24` | model turns before the run stops |
+| `XEN_MEMORY_LIMIT_MB` | `320` | address-space cap per sandboxed command |
+| `XEN_TOOL_TIMEOUT` | `90` | seconds per command |
+| `XEN_BROWSER_BACKEND` | `http` | `http` (fast) or `chrome` (JavaScript pages) |
+| `XEN_WORKSPACE` / `XEN_DATA_DIR` | `/tmp/...` | files the agent writes / runs + reports |
+| `XEN_APP_TOKEN` | – | if set, every API call needs `?token=` or `x-xen-token` |
+| `XEN_MODE` | `multi` | `multi` (planner/executor/critic) or `single` |
+| `XEN_PLANNER_MODEL` / `XEN_EXECUTOR_MODEL` | `@cf/zai-org/glm-5.3` | planner and executor model ids |
+| `XEN_CRITIC_MODEL` | `@cf/openai/gpt-oss-120b` | critic model id |
+| `XEN_CRITIC_ROUNDS` | `3` | max review rounds before the run stops with an open issue |
 
-| method | path | body | returns |
-| --- | --- | --- | --- |
-| GET | `/` | | the chat page |
-| GET | `/api/health` | | `{ok, model:{...}, model_error, load_ms, kb_configured}` |
-| GET | `/api/kb/status` | | chunk and document counts, detected schema |
-| POST | `/api/kb` | `{q, limit}` | `{ok, mode, took_ms, results:[{url,title,content,rank}]}` |
-| POST | `/api/chat` | `{message, history:[{role,text}]}` | `text/event-stream`: `meta`, `token`, `done` (`{text,tokens,seconds}`), or `error` |
+`auto` picks Cloudflare when the account id and token are present, then a local
+GGUF, then an OpenAI-compatible key, and falls back to the stub. The UI shows
+which one is live.
 
-## Known limits
+## Deploy to Render
 
-- History is stored in the browser only (`localStorage`), so a different device starts empty. Nothing is written to the database.
-- The 160 character context means the model does not really follow a conversation. The UI keeps the transcript; the model sees the last ~160 characters of it.
-- `numpy` does the forward pass. There is no batching across users and no KV cache on disk; each request re-primes from the prompt.
-- The free instance has no persistent disk. The checkpoint ships inside the image, which is why it is in the repo.
+1. Push this repo to GitHub.
+2. Render → New → Blueprint → pick the repo. `render.yaml` does the rest.
+   (Or New → Web Service → Docker, health check `/api/health`, plan Free.)
+3. In the service's Environment tab set `CLOUDFLARE_ACCOUNT_ID` and
+   `CLOUDFLARE_API_TOKEN`. `render.yaml` marks them `sync: false`, so they are
+   never in the file.
+4. Deploy. First boot takes a minute; free instances sleep after idle and cold
+   start in about 30 seconds.
+5. Open the URL, then `/api/health`. `provider` must say `cloudflare`, not
+   `stub`.
+
+### Getting the Cloudflare token
+
+1. dash.cloudflare.com → My Profile → API Tokens → Create Token.
+2. Custom token, permission **Account → Workers AI → Read**.
+3. Account resources: your account. No IP filtering (it breaks calls from
+   Render).
+4. Copy it once into Render's env var. Do not commit it, do not paste it in chat.
+5. Prove it: open `/api/provider/check`. That makes one tiny real completion and
+   returns the model's reply.
+
+## Honest limits
+
+- **Free tier**: 512 MB RAM, one instance, sleeps when idle. The Dockerfile is
+  ~200 MB and the process idles around 90-120 MB, so there is headroom for a
+  command at 280 MB but not for a local model.
+- **Browser**: the default backend is HTTP + HTML parsing. `chrome` needs a
+  Chrome binary in the image (~300 MB more and ~200 MB RAM per page), so it is
+  off by default on the free plan.
+- **Local GGUF**: works, but a model that fits in 512 MB does not reason well.
+  The honest answer from measurement: 0.5B quantized models produce broken
+  Arabic. Use Workers AI for real work.
+- **Proxy**: `proxy_log/view/replay` records and replays every request the agent
+  makes. It is not a MITM proxy with a CA certificate; that needs a client
+  configured to trust it, which a remote sandbox cannot be.
+- **Sandbox**: process-level isolation with rlimits, not a container per command.
+  Good enough for the agent's own code; not a multi-tenant security boundary.
+
+## License
+
+Apache-2.0. The Strix project is Apache-2.0 as well; the patterns are borrowed,
+the code is not.
