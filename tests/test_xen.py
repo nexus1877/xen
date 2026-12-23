@@ -302,6 +302,93 @@ def test_multi_model_rounds_critic_then_repair(settings):
     assert kinds.count("round") >= 4 and "critic" in kinds and "plan" in kinds
 
 
+def test_conversation_is_told_apart_from_work():
+    from xen2.agent import is_conversational
+
+    for greeting in ("اهلا", "ازيك", "عامل ايه", "مين انت؟", "انت مين", "who are you", "hi", "شكرا يا قلبي"):
+        assert is_conversational(greeting), greeting
+    for question in ("ايه الموديل اللي انت شغال عليه", "what model do you run on", "اسمك ايه"):
+        assert is_conversational(question), question
+    for work in (
+        "اعمل لي صفحة هبوط",
+        "صلح الباج ده",
+        "اكتب تست",
+        "اشرح لي الكود ده",
+        "build me a page",
+        "fix the bug in app.py",
+        "explain this repo",
+        "عدل الموديل في الكود",
+    ):
+        assert not is_conversational(work), work
+    assert not is_conversational("x" * 400)
+
+
+def test_greeting_answers_without_plan_or_critic(settings):
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    team = _team(settings)
+    record = asyncio.run(team.run("اهلا", emit=emit))
+
+    assert record.status == "finished"
+    assert record.rounds == [], "a greeting must not run the plan and critic loop"
+    assert [s.kind for s in record.steps] == ["text"]
+    assert record.final_text
+    kinds = [event["type"] for event in events]
+    assert "plan" not in kinds and "critic" not in kinds and "round" not in kinds
+    assert "text" in kinds and kinds[-1] == "done"
+
+
+def test_work_request_still_plans(settings):
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    team = _team(settings)
+    record = asyncio.run(team.run("build the search CLI and rank the results", emit=emit))
+
+    assert record.rounds and record.rounds[0]["plan"]
+    assert "plan" in [event["type"] for event in events]
+
+
+def test_preamble_and_identity_lead_every_prompt():
+    from xen2.prompt import IDENTITY, LEAD, PREAMBLE, QUICK_PROMPT, render_system_prompt
+    from xen2.products.definitions import PRODUCTS
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    prompt = render_system_prompt(
+        skills,
+        ["todo", "finish"],
+        provider_name="cloudflare",
+        model_name="@cf/qwen/qwen2.5-coder-32b-instruct",
+        workspace="/workspace",
+        max_steps=20,
+    )
+    assert prompt.startswith(PREAMBLE[:80])
+    assert "هذا التمهيد خاص بك وحدك" in prompt
+    assert "Xen's own agent" in prompt
+    assert "qwen" not in prompt and "cloudflare" not in prompt
+
+    product = PRODUCTS[0]
+    product_prompt = product.build_prompt(
+        request="build it",
+        skills=skills,
+        tool_names=["todo"],
+        workspace="/workspace",
+        ledger="",
+        max_steps=20,
+        context_tokens=12000,
+    )
+    assert product_prompt.startswith(LEAD[:80])
+    assert "Xen's own agent" in product_prompt
+
+    assert QUICK_PROMPT.startswith(IDENTITY[:40])
+    assert PREAMBLE[:40] not in QUICK_PROMPT
+
+
 def test_quota_exhaustion_degrades_to_single_model(settings):
     from xen2.providers.base import Provider, StreamEvent
     from xen2.providers import build_provider

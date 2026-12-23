@@ -8,7 +8,7 @@ from typing import Any, Awaitable, Callable
 from .budget import Budget
 from .config import Settings
 from .context import ContextWindow, ledger_block
-from .prompt import render_system_prompt
+from .prompt import QUICK_PROMPT, render_system_prompt
 from .protocol import (
     arguments_problem,
     call_signature,
@@ -58,6 +58,135 @@ REPEAT_NOTE = (
     "note: this exact call with these exact arguments has now run {count} times in this run. "
     "If the result has not changed, the approach is wrong: change something before running it again."
 )
+
+
+WORK_WORDS_EN = {
+    "add", "analyse", "analyze", "api", "app", "bot", "bug", "build", "calculate", "change",
+    "check", "code", "commit", "config", "convert", "copy", "crash", "create", "css", "csv",
+    "database", "debug", "delete", "deploy", "deobfuscate", "docker", "document", "download",
+    "edit", "email", "error", "explain", "file", "files", "find", "fix", "function", "generate",
+    "git", "html", "improve", "install", "javascript", "json", "list", "log", "logs", "luau",
+    "make", "move", "obfuscate", "open", "optimize", "page", "plan", "project", "python", "read",
+    "refactor", "remove", "rename", "repo", "repository", "research", "review", "roblox", "run",
+    "schedule", "scrape", "script", "search", "send", "server", "setup", "site", "sql", "stack",
+    "test", "tests", "translate", "typescript", "update", "upload", "website", "write",
+}
+
+WORK_WORDS_AR = (
+    "اعمل", "أعمل", "اعملي", "صلح", "أصلح", "اصلح", "عدل", "عدّل", "اكتب", "أكتب", "برمج",
+    "شغل", "شغّل", "شغال", "شغللي", "اضف", "أضف", "احذف", "امسح", "راجع", "اختبر", "اشرح",
+    "ابحث", "حلل", "حول", "ركب", "ديبوج", "ارفع", "انشر", "نزل", "ثبت", "ظبط", "اضبط", "سوي",
+    "سوّي", "كود", "ملف", "مشروع", "سيرفر", "خطأ", "ايرور", "صفحة", "موقع", "تست", "ابلكيشن",
+    "داتا", "داتابيز", "ديبلوي", "ريبو", "لوج", "لوجز", "بوت", "كمّل", "كمل",
+)
+
+IDENTITY_QUESTIONS = (
+    "مين انت", "انت مين", "مين حضرتك", "اسمك ايه", "اسمك إيه", "مين عملك", "مين اللي عاملك",
+    "ايه الموديل", "إيه الموديل", "الموديل اللي", "انت شغال على", "انت شغال علي",
+    "who are you", "who made you", "what model", "which model", "what are you",
+)
+
+WORK_MARKS = ("`", "{", "}", "<", ">", "/", "\\", "|", "http")
+
+
+CONVERSATION_OPENERS_AR = (
+    "اهلا", "أهلا", "هلا", "مرحبا", "السلام عليكم", "سلام عليكم", "صباح الخير", "مساء الخير",
+    "صباح النور", "مساء النور", "ازيك", "إزيك", "ازايك", "عامل ايه", "عامل إيه", "اخبارك",
+    "أخبارك", "ايه الاخبار", "إيه الأخبار", "شكرا", "شكراً", "تسلم", "تسلمي", "تمام", "ماشي",
+    "اوكي", "أوكي", "يا قلبي", "حبيبي", "ايه ياض",
+)
+
+CONVERSATION_OPENERS_EN = (
+    "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "good morning", "good evening",
+    "good night", "how are you", "how is it going", "what can you do", "who are you",
+)
+
+
+def _has_opener(text: str) -> bool:
+    if any(opener in text for opener in CONVERSATION_OPENERS_AR):
+        return True
+    return any(
+        re.search(r"(?<![a-z])" + re.escape(opener) + r"(?![a-z])", text)
+        for opener in CONVERSATION_OPENERS_EN
+    )
+
+
+def is_conversational(task: str) -> bool:
+    text = " ".join((task or "").split()).lower()
+    if not text or len(text) > 160:
+        return False
+    if any(question in text for question in IDENTITY_QUESTIONS):
+        return True
+    if any(mark in text for mark in WORK_MARKS):
+        return False
+    if set(re.findall(r"[a-z0-9_]+", text)) & WORK_WORDS_EN:
+        return False
+    if any(word in text for word in WORK_WORDS_AR):
+        return False
+    if _has_opener(text):
+        return True
+    return len(text) <= 90 and text.rstrip().endswith("?")
+
+
+async def quick_reply(
+    provider: Provider,
+    settings: Settings,
+    task: str,
+    *,
+    emit: Emit | None = None,
+    history: list[Message] | None = None,
+    session_id: str = "",
+    run_id: str = "",
+) -> RunRecord:
+    emit = emit or _noop
+    record = RunRecord(
+        task=task,
+        provider=provider.name,
+        model=provider.model,
+        mode="single",
+        session_id=session_id,
+        **({"id": run_id} if run_id else {}),
+    )
+    messages = [Message("system", QUICK_PROMPT)]
+    messages.extend(history or [])
+    messages.append(Message("user", task))
+    await emit({"type": "status", "text": "quick reply"})
+    parts: list[str] = []
+    usage: dict = {}
+    error = ""
+    budget = max(256, min(600, int(settings.max_tokens)))
+    try:
+        async for event in provider.stream(
+            messages, None, temperature=settings.temperature, max_tokens=budget
+        ):
+            if event.kind == "text":
+                parts.append(event.text)
+                await emit({"type": "text", "delta": event.text})
+            elif event.kind == "usage":
+                usage = event.usage
+            elif event.kind == "error":
+                error = event.error
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+
+    text = strip_control_tokens("".join(parts)).strip()
+    if usage:
+        record.add_usage(usage, role="executor")
+    if text:
+        record.add_step("text", detail=text)
+        record.final_text = text
+        record.summary = text
+    if used_fallback(provider):
+        record.degraded = True
+        record.notes.append("the run continued on the fallback provider")
+    if error:
+        record.add_step("error", detail=error, ok=False)
+        await emit({"type": "error", "message": error})
+    record.finish("error" if error and not text else "finished")
+    await emit({"type": "meta", **record.meta()})
+    await emit({"type": "report", "run_id": record.id, "status": record.status})
+    await emit({"type": "done", "run_id": record.id, "status": record.status})
+    return record
 
 
 def _json_object(text: str, start: int) -> tuple[dict | None, int]:
@@ -262,6 +391,16 @@ class Agent:
         run_id: str = "",
     ) -> RunRecord:
         emit = emit or _noop
+        if lifecycle and messages is None and self.prompt_fn is None and is_conversational(task):
+            return await quick_reply(
+                self.provider,
+                self.settings,
+                task,
+                emit=emit,
+                history=history,
+                session_id=session_id,
+                run_id=run_id,
+            )
         record = RunRecord(
             task=task,
             provider=self.provider.name,
