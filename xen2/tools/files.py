@@ -1,17 +1,12 @@
-"""File tools: read, write, edit, patch, glob, grep.
-
-Every path is resolved inside the workspace. Writes record the before-image so
-the run report can show a real diff, not a claim.
-"""
-
 from __future__ import annotations
 
+import difflib
 import re
 from pathlib import Path
 
 from .base import BOOL, INT, STR, Tool, ToolContext, ToolError, ToolResult, schema
 
-SKIP_DIRS = {".git", ".xen", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache"}
+SKIP_DIRS = {".git", ".xen", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 MAX_READ_BYTES = 400_000
 
 
@@ -33,12 +28,21 @@ async def read_file(ctx: ToolContext, path: str, offset: int = 1, limit: int = 4
     start = max(0, int(offset) - 1)
     chunk = lines[start : start + max(1, int(limit))]
     numbered = "\n".join(f"{start + i + 1:>5}  {line}" for i, line in enumerate(chunk))
-    footer = f"\n... {len(lines)} lines total" if start + len(chunk) < len(lines) else ""
+    remaining = len(lines) - (start + len(chunk))
+    footer = f"\n... {len(lines)} lines total, {remaining} after this page" if remaining > 0 else ""
     return ToolResult(ok=True, output=numbered + footer, meta={"path": ctx.rel(target), "lines": len(lines)})
 
 
 async def write_file(ctx: ToolContext, path: str, content: str) -> ToolResult:
     target = ctx.resolve(path)
+    data = content or ""
+    size = len(data.encode("utf-8"))
+    limit = int(ctx.settings.max_write_bytes)
+    if size > limit:
+        raise ToolError(
+            f"refusing to write {size} bytes to {ctx.rel(target)}: the cap is {limit}. "
+            "Write a smaller file, or build the large one with a script and run it."
+        )
     before = None
     if target.exists() and target.is_file():
         try:
@@ -47,30 +51,72 @@ async def write_file(ctx: ToolContext, path: str, content: str) -> ToolResult:
             before = None
     ctx.run.snapshot(ctx.rel(target), before)
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
-    ctx.run.record_file(ctx.rel(target), content)
+    target.write_text(data, encoding="utf-8")
+    ctx.run.record_file(ctx.rel(target), data)
+    verb = "overwrote" if before is not None else "created"
     return ToolResult(
         ok=True,
-        output=f"wrote {len(content)} bytes to {ctx.rel(target)}",
-        meta={"path": ctx.rel(target), "bytes": len(content)},
+        output=f"{verb} {ctx.rel(target)} ({size} bytes, {len(data.splitlines())} lines)",
+        meta={"path": ctx.rel(target), "bytes": size},
+    )
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _nearest_hint(text: str, needle: str) -> str:
+    first = needle.strip().splitlines()[0][:60] if needle.strip() else ""
+    if not first:
+        return ""
+    best = ""
+    best_ratio = 0.0
+    for line in text.splitlines():
+        ratio = difflib.SequenceMatcher(None, line.strip(), first).ratio()
+        if ratio > best_ratio:
+            best_ratio, best = ratio, line.strip()
+    if best_ratio > 0.6:
+        return f" Closest line in the file ({best_ratio:.0%} similar): {best[:120]!r}"
+    return ""
+
+
+def _locate(text: str, old_text: str) -> tuple[int, int]:
+    index = text.find(old_text)
+    if index >= 0:
+        return index, len(old_text)
+    target = _squash(old_text)
+    if not target:
+        raise ToolError("old_text is empty")
+    lines = text.splitlines(keepends=True)
+    for size in range(1, min(len(lines), old_text.count("\n") + 3) + 1):
+        for start in range(0, len(lines) - size + 1):
+            window = "".join(lines[start : start + size])
+            if _squash(window) == target:
+                offset = sum(len(line) for line in lines[:start])
+                return offset, len(window)
+    raise ToolError(
+        "old_text not found in file. Read the file again and copy the exact text, including indentation."
+        + _nearest_hint(text, old_text)
     )
 
 
 async def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str, replace_all: bool = False) -> ToolResult:
     target = ctx.resolve(path)
     text = _read_text(target)
-    if old_text not in text:
-        raise ToolError(
-            "old_text not found in file. Read the file again and copy the exact text, including indentation."
-        )
-    occurrences = text.count(old_text)
+    occurrences = text.count(old_text) if old_text else 0
     if occurrences > 1 and not replace_all:
         raise ToolError(f"old_text appears {occurrences} times; pass replace_all=true or include more context")
+    start, length = _locate(text, old_text)
     ctx.run.snapshot(ctx.rel(target), text)
-    updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+    if replace_all:
+        updated = text.replace(old_text, new_text) if occurrences else text
+        count = occurrences
+    else:
+        updated = text[:start] + new_text + text[start + length :]
+        count = 1
     target.write_text(updated, encoding="utf-8")
     ctx.run.record_file(ctx.rel(target), updated)
-    return ToolResult(ok=True, output=f"edited {ctx.rel(target)} ({occurrences} match(es) found)")
+    return ToolResult(ok=True, output=f"edited {ctx.rel(target)} ({count} replacement(s))")
 
 
 def _apply_hunks(original: list[str], patch: str) -> list[str]:
@@ -158,7 +204,43 @@ async def glob_files(ctx: ToolContext, pattern: str) -> ToolResult:
     return ToolResult(ok=True, output="\n".join(matches) or "(no matches)", meta={"count": len(matches)})
 
 
-async def grep_files(ctx: ToolContext, pattern: str, include: str = "**/*", max_results: int = 60) -> ToolResult:
+async def list_dir(ctx: ToolContext, path: str = ".", depth: int = 2) -> ToolResult:
+    root = ctx.resolve(path or ".")
+    if root.is_file():
+        return ToolResult(ok=True, output=f"{ctx.rel(root)} ({root.stat().st_size} bytes)")
+    if not root.is_dir():
+        raise ToolError(f"no such directory: {path}")
+    lines: list[str] = []
+    base_depth = len(root.parts)
+    for entry in sorted(root.rglob("*")):
+        if any(part in SKIP_DIRS for part in entry.parts):
+            continue
+        relative = entry.relative_to(root)
+        if len(relative.parts) > max(1, int(depth)):
+            continue
+        indent = "  " * (len(relative.parts) - 1)
+        if entry.is_dir():
+            lines.append(f"{indent}{relative.name}/")
+        else:
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                size = 0
+            lines.append(f"{indent}{relative.name}  {size} B")
+        if len(lines) >= 500:
+            lines.append("... listing truncated")
+            break
+    header = f"{ctx.rel(root)}: {len(lines)} entries"
+    return ToolResult(ok=True, output=header + "\n" + "\n".join(lines), meta={"count": len(lines)})
+
+
+async def grep_files(
+    ctx: ToolContext,
+    pattern: str,
+    include: str = "**/*",
+    max_results: int = 60,
+    context: int = 0,
+) -> ToolResult:
     try:
         regex = re.compile(pattern)
     except re.error as exc:
@@ -167,17 +249,26 @@ async def grep_files(ctx: ToolContext, pattern: str, include: str = "**/*", max_
     for path in sorted(ctx.workspace.glob(include)):
         if not path.is_file() or any(part in SKIP_DIRS for part in path.parts):
             continue
-        if path.stat().st_size > MAX_READ_BYTES:
-            continue
         try:
+            if path.stat().st_size > MAX_READ_BYTES:
+                continue
             text = path.read_text(encoding="utf-8")
         except (UnicodeDecodeError, OSError):
             continue
-        for number, line in enumerate(text.splitlines(), 1):
-            if regex.search(line):
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
+            if not regex.search(line):
+                continue
+            if context > 0:
+                low = max(0, number - 1 - int(context))
+                high = min(len(lines), number + int(context))
+                for extra in range(low, high):
+                    marker = ">" if extra == number - 1 else " "
+                    hits.append(f"{ctx.rel(path)}:{extra + 1}:{marker} {lines[extra].strip()[:200]}")
+            else:
                 hits.append(f"{ctx.rel(path)}:{number}: {line.strip()[:200]}")
-                if len(hits) >= max_results:
-                    return ToolResult(ok=True, output="\n".join(hits), meta={"count": len(hits), "truncated": True})
+            if len(hits) >= max_results:
+                return ToolResult(ok=True, output="\n".join(hits), meta={"count": len(hits), "truncated": True})
     return ToolResult(ok=True, output="\n".join(hits) or "(no matches)", meta={"count": len(hits)})
 
 
@@ -195,7 +286,8 @@ def build_tools() -> list[Tool]:
                 ["path"],
             ),
             handler=read_file,
-            tags=("fs",),
+            tags=("fs", "read"),
+            readonly=True,
         ),
         Tool(
             name="write_file",
@@ -205,13 +297,14 @@ def build_tools() -> list[Tool]:
                 ["path", "content"],
             ),
             handler=write_file,
-            tags=("fs",),
+            tags=("fs", "write"),
         ),
         Tool(
             name="edit_file",
             description=(
-                "Replace an exact block of text in a file. old_text must match the file byte for byte, including "
-                "indentation. Read the file first. If old_text appears more than once, pass replace_all or add context."
+                "Replace an exact block of text in a file. old_text must match the file, including indentation; "
+                "whitespace differences are tolerated. Read the file first. If old_text appears more than once, "
+                "pass replace_all or add surrounding context."
             ),
             parameters=schema(
                 {
@@ -223,7 +316,7 @@ def build_tools() -> list[Tool]:
                 ["path", "old_text", "new_text"],
             ),
             handler=edit_file,
-            tags=("fs",),
+            tags=("fs", "write"),
         ),
         Tool(
             name="apply_patch",
@@ -233,14 +326,29 @@ def build_tools() -> list[Tool]:
                 ["path", "patch"],
             ),
             handler=apply_patch,
-            tags=("fs",),
+            tags=("fs", "write"),
         ),
         Tool(
             name="glob_files",
             description="List files matching a glob pattern, e.g. `**/*.py` or `src/*.md`.",
             parameters=schema({"pattern": {**STR, "description": "Glob pattern relative to the workspace root."}}, ["pattern"]),
             handler=glob_files,
-            tags=("fs",),
+            tags=("fs", "read"),
+            readonly=True,
+        ),
+        Tool(
+            name="list_dir",
+            description="List a directory tree with file sizes. Use it before globbing when you do not know the layout.",
+            parameters=schema(
+                {
+                    "path": {**STR, "description": "Directory relative to the workspace root, default the root."},
+                    "depth": {**INT, "description": "How many levels to show, default 2."},
+                },
+                [],
+            ),
+            handler=list_dir,
+            tags=("fs", "read"),
+            readonly=True,
         ),
         Tool(
             name="grep_files",
@@ -250,10 +358,12 @@ def build_tools() -> list[Tool]:
                     "pattern": {**STR, "description": "Regular expression."},
                     "include": {**STR, "description": "Glob limiting the search, default `**/*`."},
                     "max_results": {**INT, "description": "Stop after this many hits (default 60)."},
+                    "context": {**INT, "description": "Lines of context around each hit, default 0."},
                 },
                 ["pattern"],
             ),
             handler=grep_files,
-            tags=("fs",),
+            tags=("fs", "read"),
+            readonly=True,
         ),
     ]

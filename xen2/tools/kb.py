@@ -1,10 +1,3 @@
-"""A small knowledge base the agent can search.
-
-SQLite FTS5 over markdown files in ``knowledge/`` plus anything the agent adds
-during a run. This is the same shape as a scraped-site index: chunk the source,
-index it, search it, and hand back the passages instead of the whole corpus.
-"""
-
 from __future__ import annotations
 
 import re
@@ -35,12 +28,16 @@ class KnowledgeBase:
                 )
             except sqlite3.OperationalError:
                 self._fts = False
-                db.execute(
-                    "CREATE TABLE IF NOT EXISTS docs (title TEXT, body TEXT, source TEXT, added TEXT)"
-                )
+                db.execute("CREATE TABLE IF NOT EXISTS docs (title TEXT, body TEXT, source TEXT, added TEXT)")
 
     def add(self, title: str, body: str, source: str = "") -> None:
         with self._connect() as db:
+            if source:
+                existing = db.execute(
+                    "SELECT count(*) FROM docs WHERE source = ? AND title = ?", (source, title)
+                ).fetchone()[0]
+                if existing:
+                    return
             db.execute(
                 "INSERT INTO docs (title, body, source, added) VALUES (?, ?, ?, ?)",
                 (title, body, source, str(int(time.time()))),
@@ -50,23 +47,32 @@ class KnowledgeBase:
         with self._connect() as db:
             return int(db.execute("SELECT count(*) FROM docs").fetchone()[0])
 
+    def reset(self) -> None:
+        with self._connect() as db:
+            db.execute("DELETE FROM docs")
+
     def search(self, query: str, limit: int = 5) -> list[dict]:
-        terms = " ".join(re.findall(r"[\w\u0600-\u06FF]+", query)[:8])
+        words = re.findall(r"[\w\u0600-\u06FF]+", query)[:8]
+        terms = " ".join(words)
         if not terms:
             return []
         with self._connect() as db:
             if self._fts:
-                rows = db.execute(
-                    "SELECT title, source, snippet(docs, 1, '[', ']', ' ... ', 24) AS snippet "
-                    "FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?",
-                    (terms, int(limit)),
-                ).fetchall()
-            else:  # pragma: no cover - only when sqlite lacks fts5
-                like = f"%{terms.split()[0]}%"
-                rows = db.execute(
-                    "SELECT title, source, substr(body, 1, 400) AS snippet FROM docs WHERE body LIKE ? LIMIT ?",
-                    (like, int(limit)),
-                ).fetchall()
+                try:
+                    rows = db.execute(
+                        "SELECT title, source, snippet(docs, 1, '[', ']', ' ... ', 24) AS snippet "
+                        "FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?",
+                        (terms, int(limit)),
+                    ).fetchall()
+                    if rows:
+                        return [dict(row) for row in rows]
+                except sqlite3.OperationalError:
+                    pass
+            like = f"%{words[0]}%"
+            rows = db.execute(
+                "SELECT title, source, substr(body, 1, 400) AS snippet FROM docs WHERE body LIKE ? LIMIT ?",
+                (like, int(limit)),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def index_dir(self, directory: Path, pattern: str = "**/*.md") -> int:
@@ -80,11 +86,7 @@ class KnowledgeBase:
             except OSError:
                 continue
             for index, chunk in enumerate(_chunks(text, 1800)):
-                self.add(
-                    title=f"{file.stem} #{index + 1}",
-                    body=chunk,
-                    source=str(file),
-                )
+                self.add(title=f"{file.stem} #{index + 1}", body=chunk, source=str(file))
                 added += 1
         return added
 
@@ -129,17 +131,24 @@ def build_tools() -> list[Tool]:
                 "passages. Use it before asking for information that might already be on disk."
             ),
             parameters=schema(
-                {"query": {**STR, "description": "Keywords to search for."}, "limit": {**INT, "description": "Passages to return, default 5."}},
+                {
+                    "query": {**STR, "description": "Keywords to search for."},
+                    "limit": {**INT, "description": "Passages to return, default 5."},
+                },
                 ["query"],
             ),
             handler=kb_search,
-            tags=("knowledge",),
+            tags=("knowledge", "read"),
+            readonly=True,
         ),
         Tool(
             name="kb_add",
             description="Save a durable fact to the knowledge base so later runs can find it.",
             parameters=schema(
-                {"title": {**STR, "description": "Short title."}, "text": {**STR, "description": "The content to store."}},
+                {
+                    "title": {**STR, "description": "Short title."},
+                    "text": {**STR, "description": "The content to store."},
+                },
                 ["title", "text"],
             ),
             handler=kb_add,

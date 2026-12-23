@@ -1,7 +1,3 @@
-"""Any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Together, vLLM,
-LM Studio, or a llama.cpp server. Same wire format, different base URL.
-"""
-
 from __future__ import annotations
 
 from typing import Any, AsyncIterator
