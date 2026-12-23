@@ -55,7 +55,8 @@
     display: grid; place-items: center; color: #06101f; font-weight: 800; font-size: 15px;
   }
   .brand b { font-size: 15px; letter-spacing: .2px; display: block; }
-  .brand span { font-size: 11px; color: var(--faint); }
+  .brand-name { flex: 1; min-width: 0; }
+  .sidebar .side-close { display: none; font-size: 17px; }
   .new-run {
     margin: 4px 12px 8px; padding: 9px 12px; border-radius: 10px;
     background: var(--accent-soft); border: 1px solid #223556; color: #cfe0ff;
@@ -92,7 +93,11 @@
     display: block; font-size: 13px; line-height: 1.35; color: #d5dcea;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .ri-meta { display: block; font-size: 11px; color: var(--faint); margin-top: 2px; }
+  .ri-preview {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; font-size: 11.8px; line-height: 1.4; color: #78839a; margin-top: 3px;
+  }
+  .ri-meta { display: block; font-size: 11px; color: var(--faint); margin-top: 3px; }
   .side-foot {
     border-top: 1px solid var(--line); padding: 10px 14px; display: flex;
     align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--faint);
@@ -120,13 +125,6 @@
   .topbar b { font-size: 14px; display: block; }
   .topbar span { font-size: 11.5px; color: var(--faint); display: block;
                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .chip {
-    font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
-    color: var(--muted); background: var(--surface); white-space: nowrap;
-  }
-  .chip.live { color: var(--ok); border-color: #1d3b2a; }
-  .chip.stub { color: var(--warn); border-color: #3b3118; }
-
   .runheader {
     display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; overflow-x: auto;
     padding: 9px 16px; border-bottom: 1px solid var(--line-soft);
@@ -143,8 +141,6 @@
   .status.finished { color: var(--ok); border-color: #1d3b2a; }
   .status.error, .status.interrupted { color: var(--bad); border-color: #3b1d1d; }
   .status.cancelled { color: var(--warn); border-color: #3b3118; }
-  .rh-sep { color: #2b3444; }
-  .rh-models { color: var(--faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .rh-spacer { flex: 1; }
   .report-btn {
     font-size: 12px; padding: 5px 11px; border-radius: 8px; border: 1px solid #223556;
@@ -193,17 +189,6 @@
     background: #07080b;
   }
   .composer-inner { max-width: 800px; margin: 0 auto; }
-  .mode-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; padding-left: 2px; flex-wrap: nowrap; }
-  .mode {
-    background: transparent; border: 1px solid var(--line); color: var(--muted);
-    border-radius: 999px; padding: 4px 10px; font-size: 11.5px; white-space: nowrap;
-  }
-  .mode.active { background: var(--accent-soft); border-color: #2a4570; color: #d6e4ff; }
-  .mode[disabled] { opacity: .45; cursor: not-allowed; }
-  .mode-models {
-    font-size: 10.5px; color: var(--faint); margin-left: 4px; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace;
-  }
   .hint { text-align: center; font-size: 10.5px; color: #4d5768; margin-top: 6px; }
 
   @keyframes pulse { 50% { opacity: .3; } }
@@ -217,10 +202,10 @@
     body.nav-open .sidebar { transform: translateX(0); }
     body.nav-open .scrim { opacity: 1; pointer-events: auto; }
     #menuBtn { display: grid; }
+    .sidebar .side-close { display: grid; }
     .transcript { padding: 14px 13px 210px; }
     .bubble { max-width: 92%; }
     .runheader { padding: 8px 13px; gap: 8px; font-size: 11.5px; }
-    .rh-models, .rh-sep { display: none; }
     #rhStats { white-space: nowrap; }
     .report-btn, .stop-btn { white-space: nowrap; padding: 5px 10px; }
   }
@@ -305,14 +290,14 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="mark">X</div>
-      <div><b>Xen</b><span id="sideProvider">connecting…</span></div>
+      <div class="brand-name"><b>Xen</b></div>
+      <button class="icon-btn side-close" id="sideClose" aria-label="Close the conversation list">×</button>
     </div>
     <button class="new-run" id="newRun">＋ New run</button>
-    <div class="filter"><input id="runFilter" type="search" placeholder="Filter runs" aria-label="Filter runs"></div>
-    <div class="runs-head"><span>Past runs</span><span id="runCount"></span></div>
+    <div class="filter"><input id="runFilter" type="search" placeholder="Filter conversations" aria-label="Filter conversations"></div>
+    <div class="runs-head"><span>Conversations</span><span id="runCount"></span></div>
     <div class="runs" id="runs"></div>
     <div class="side-foot">
-      <span id="sideModels">—</span>
       <a href="/api/skills" target="_blank" rel="noopener">Skills</a>
     </div>
   </aside>
@@ -320,19 +305,15 @@
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn" id="menuBtn" aria-label="Open menu">☰</button>
+      <button class="icon-btn" id="menuBtn" aria-label="Open the conversation list">☰</button>
       <div class="titles">
         <b>Xen</b>
         <span id="subtitle">connecting…</span>
       </div>
-      <span class="chip" id="providerChip">…</span>
     </header>
 
     <section class="runheader" id="runHeader" hidden>
       <span class="status running" id="rhStatus">running</span>
-      <span id="rhMode">multi-model</span>
-      <span class="rh-sep">·</span>
-      <span class="rh-models" id="rhModels">—</span>
       <span class="rh-spacer"></span>
       <span id="rhStats">0 turns · 0s</span>
       <button class="stop-btn" id="rhStop" hidden>Stop</button>
@@ -344,11 +325,6 @@
     <div class="composer-wrap">
       <div class="composer-inner">
         <div class="product-chip" id="productChip" hidden><span id="productChipName"></span><button id="productClear" aria-label="Clear the product">×</button></div>
-        <div class="mode-bar">
-          <button class="mode" data-mode="multi" id="modeMulti">3 models</button>
-          <button class="mode" data-mode="single" id="modeSingle">1 model</button>
-          <span class="mode-models" id="modeModels"></span>
-        </div>
         <div class="composer" id="composerCard">
           <textarea id="input" rows="2" placeholder="Ask Xen to build something…" enterkeyhint="send"></textarea>
           <div class="composer-row">
@@ -385,8 +361,6 @@ const stopEl = $('stop');
 const runsEl = $('runs');
 const runHeader = $('runHeader');
 const rhStatus = $('rhStatus');
-const rhMode = $('rhMode');
-const rhModels = $('rhModels');
 const rhStats = $('rhStats');
 const rhReport = $('rhReport');
 const rhStop = $('rhStop');
@@ -400,7 +374,6 @@ const state = {
   currentId: null,
   activeRun: null,
   busy: false,
-  mode: localStorage.getItem('xen.mode') || 'multi',
   view: null,
   filter: '',
   lastTask: '',
@@ -443,22 +416,11 @@ function fmtTokens(usage) {
   if (!total) return '';
   return total >= 1000 ? (total / 1000).toFixed(1) + 'k tok' : total + ' tok';
 }
-function shortModel(name) {
-  if (!name) return 'model';
-  return name.replace(/^@cf\//, '').replace(/-instruct.*$/, '').replace(/-fp8.*$/, '');
-}
-
 function showRunHeader(meta) {
   runHeader.hidden = false;
   const status = meta.status || 'running';
   rhStatus.textContent = status;
   rhStatus.className = 'status ' + status;
-  const mode = meta.mode || 'single';
-  rhMode.textContent = mode === 'multi' ? 'multi-model' : 'single model';
-  const models = meta.models || {};
-  rhModels.textContent = mode === 'multi'
-    ? `${shortModel(models.executor)} → ${shortModel(models.critic)}`
-    : shortModel(models.executor || models.model);
   const turns = meta.turns || 0;
   const dur = meta.duration || 0;
   const tok = fmtTokens(meta.usage);
@@ -593,7 +555,7 @@ function renderEvent(event) {
     case 'done':
       markFinal();
       state.activeRun = null;
-      showRunHeader({ id: state.currentId, status: event.status || 'finished', mode: state.mode, models: modeModels() });
+      showRunHeader({ id: state.currentId, status: event.status || 'finished' });
       break;
     default:
       break;
@@ -605,36 +567,10 @@ async function loadConfig() {
     const res = await fetch('/api/config');
     const cfg = await res.json();
     state.config = cfg;
-    if (!cfg.multi_available) {
-      state.mode = 'single';
-      $('modeMulti').disabled = true;
-      $('modeMulti').title = 'This provider has no native tool calls';
-    }
-    setMode(state.mode, true);
-    $('providerChip').textContent = cfg.provider;
-    $('providerChip').className = 'chip ' + (cfg.provider === 'stub' ? 'stub' : 'live');
-    const suffix = cfg.fallback_provider ? ' + ' + cfg.fallback_provider : '';
-    $('sideProvider').textContent = cfg.provider === 'stub'
-      ? 'stub mode · no model key'
-      : cfg.provider + suffix + ' · ' + shortModel(cfg.models.single.executor);
-    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools · ${cfg.critic_rounds} review rounds`;
-    $('sideModels').textContent = cfg.multi_available ? 'multi-model ready' : 'single model';
+    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools`;
   } catch (err) {
     $('subtitle').textContent = 'server unreachable';
-    $('providerChip').textContent = 'offline';
   }
-}
-function setMode(mode, silent) {
-  state.mode = mode;
-  localStorage.setItem('xen.mode', mode);
-  $('modeMulti').classList.toggle('active', mode === 'multi');
-  $('modeSingle').classList.toggle('active', mode === 'single');
-  const cfg = state.config;
-  if (!cfg) return;
-  const models = mode === 'multi' ? cfg.models.multi : cfg.models.single;
-  $('modeModels').textContent = mode === 'multi'
-    ? `${shortModel(models.executor)} · critic ${shortModel(models.critic)}`
-    : shortModel(models.executor);
 }
 async function loadRuns() {
   try {
@@ -660,12 +596,10 @@ function renderRuns() {
     item.appendChild(el('span', 'ri-dot ' + (run.status || '')));
     const main = el('span', 'ri-main');
     main.appendChild(el('span', 'ri-title', run.task || run.id));
+    if (run.preview) main.appendChild(el('span', 'ri-preview', run.preview));
     const bits = [];
-    if (run.mode === 'multi') bits.push(`${run.rounds || 0} round${run.rounds === 1 ? '' : 's'}`);
     if (run.status && run.status !== 'finished') bits.push(run.status);
     bits.push(relTime(run.started_at));
-    if (run.product) bits.push(run.product);
-    if (run.degraded) bits.push('degraded');
     main.appendChild(el('span', 'ri-meta', bits.join(' · ')));
     item.appendChild(main);
     item.onclick = () => openRun(run.id);
@@ -695,7 +629,7 @@ async function openRun(id) {
   clearTranscript();
   syncPills();
   renderRuns();
-  showRunHeader({ id, status: 'running', mode: 'single' });
+  showRunHeader({ id, status: 'running' });
   try {
     const metaRes = await fetch('/api/runs/' + id);
     const payload = metaRes.ok ? await metaRes.json() : {};
@@ -707,8 +641,6 @@ async function openRun(id) {
       showRunHeader({
         id: run.id,
         status: run.status,
-        mode: run.mode,
-        models: run.models,
         duration: run.duration,
         turns: (run.steps || []).filter((s) => s.kind === 'text').length,
         usage: run.usage,
@@ -765,7 +697,7 @@ async function sendMessage(text) {
   state.currentId = null;
   state.activeRun = null;
   addUserTurn(message);
-  showRunHeader({ status: 'running', mode: state.mode, models: modeModels(), turns: 0, duration: 0 });
+  showRunHeader({ status: 'running', turns: 0, duration: 0 });
   rhReport.hidden = true;
   inputEl.value = '';
   inputEl.style.height = 'auto';
@@ -774,7 +706,7 @@ async function sendMessage(text) {
     const url = state.product ? '/api/products/' + state.product : '/api/chat';
     const body = state.product
       ? { request: message, session_id: sessionId }
-      : { message, session_id: sessionId, mode: state.mode };
+      : { message, session_id: sessionId };
     const outcome = await streamRun(url, body, renderEvent);
     if (!outcome.finished) {
       addNotice(
@@ -880,12 +812,6 @@ async function streamRun(url, body, onEvent) {
   return { finished: track.finished, error: error };
 }
 
-function modeModels() {
-  const cfg = state.config;
-  if (!cfg) return {};
-  return state.mode === 'multi' ? cfg.models.multi : cfg.models.single;
-}
-
 function openNav() { document.body.classList.add('nav-open'); }
 function closeNav() { document.body.classList.remove('nav-open'); }
 
@@ -902,8 +828,7 @@ $('newRun').onclick = () => {
   renderRuns();
   inputEl.focus();
 };
-$('modeMulti').onclick = () => setMode('multi');
-$('modeSingle').onclick = () => setMode('single');
+$('sideClose').onclick = closeNav;
 $('runFilter').addEventListener('input', (e) => { state.filter = e.target.value.trim(); renderRuns(); });
 $('productClear').onclick = () => selectProduct('');
 stopEl.onclick = cancelRun;

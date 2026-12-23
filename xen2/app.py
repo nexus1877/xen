@@ -570,6 +570,20 @@ async def reset(payload: ResetRequest, request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "session_id": payload.session_id})
 
 
+def _preview(steps) -> str:
+    for step in reversed(list(steps or [])):
+        if isinstance(step, dict):
+            kind, detail = step.get("kind"), step.get("detail")
+        else:
+            kind, detail = getattr(step, "kind", ""), getattr(step, "detail", "")
+        if kind != "text":
+            continue
+        text = " ".join(str(detail or "").split())
+        if text:
+            return text[:160]
+    return ""
+
+
 def _run_index() -> list[dict]:
     items = []
     if RUNS_DIR.is_dir():
@@ -584,7 +598,9 @@ def _run_index() -> list[dict]:
             live = _runs.get(run_id)
             status = data.get("status")
             if live is not None:
-                items.append(live.summary())
+                item = live.summary()
+                item["preview"] = _preview(live.record.steps if live.record else [])
+                items.append(item)
                 continue
             if status == "running":
                 status = "interrupted"
@@ -602,6 +618,7 @@ def _run_index() -> list[dict]:
                     "rounds": len([r for r in (data.get("rounds") or []) if r.get("index", 0) > 0]),
                     "degraded": data.get("degraded", False),
                     "cancelled": data.get("cancelled", False),
+                    "preview": _preview(data.get("steps")),
                     "live": False,
                 }
             )
