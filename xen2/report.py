@@ -1,5 +1,3 @@
-"""Run report: markdown built from the record, plus a light HTML rendering."""
-
 from __future__ import annotations
 
 import html
@@ -17,6 +15,22 @@ def _fmt_duration(seconds: float) -> str:
     return f"{int(seconds // 60)}m {int(seconds % 60)}s"
 
 
+def _tokens_line(record: RunRecord) -> str:
+    if not record.usage:
+        return ""
+    prompt = record.usage.get("prompt_tokens", 0)
+    completion = record.usage.get("completion_tokens", 0)
+    line = f"**Tokens.** {prompt:,} in / {completion:,} out"
+    roles = [
+        f"{role} {slot.get('prompt_tokens', 0) + slot.get('completion_tokens', 0):,}"
+        for role, slot in (record.usage_by_role or {}).items()
+        if slot.get("calls") and (slot.get("prompt_tokens", 0) + slot.get("completion_tokens", 0)) > 0
+    ]
+    if roles:
+        line += f" ({', '.join(roles)})"
+    return line
+
+
 def render_markdown(record: RunRecord) -> str:
     lines: list[str] = []
     lines.append("# Run report")
@@ -24,20 +38,15 @@ def render_markdown(record: RunRecord) -> str:
     lines.append(f"**Task.** {record.task}")
     lines.append("")
     turns = sum(1 for s in record.steps if s.kind == "text")
-    if record.mode == "multi":
-        status_line = (
-            f"**Status.** {record.status} · **Turns.** {turns} · "
-            f"**Time.** {_fmt_duration(record.duration())}"
-        )
-    else:
+    status_line = f"**Status.** {record.status} · **Turns.** {turns} · **Time.** {_fmt_duration(record.duration())}"
+    if record.mode != "multi":
         status_line = (
             f"**Status.** {record.status} · **Model.** {record.provider}/{record.model} · "
             f"**Turns.** {turns} · **Time.** {_fmt_duration(record.duration())}"
         )
-    if record.usage:
-        prompt = record.usage.get("prompt_tokens", 0)
-        completion = record.usage.get("completion_tokens", 0)
-        status_line += f" · **Tokens.** {prompt:,} in / {completion:,} out"
+    tokens = _tokens_line(record)
+    if tokens:
+        status_line += f" · {tokens}"
     lines.append(status_line)
     lines.append("")
     if record.mode == "multi":
@@ -48,9 +57,23 @@ def render_markdown(record: RunRecord) -> str:
         )
         lines.append("")
     if record.degraded:
-        lines.append("> **Degraded run.** The Workers AI allowance ran out mid-run, so the team fell back to "
-                     "one model. The work below is real; the review loop is what stopped.")
+        lines.append(
+            "> **Degraded run.** The model allowance ran out mid-run, so the team fell back to "
+            "one model. The work below is real; the review loop is what stopped."
+        )
         lines.append("")
+    if record.cancelled:
+        lines.append("> **Stopped.** This run was cancelled before it finished. Everything below is what it had done.")
+        lines.append("")
+    if record.compactions:
+        lines.append(
+            f"> **Compacted.** The conversation was shortened {record.compactions} time(s) to stay inside the "
+            "context window; the files and commands below are unaffected."
+        )
+        lines.append("")
+
+    if record.todos:
+        lines.extend(_plan_section(record))
 
     lines.append("## Summary")
     lines.append("")
@@ -84,6 +107,8 @@ def render_markdown(record: RunRecord) -> str:
     for file in changed:
         lines.append(f"### `{file.path}` ({file.change})")
         lines.append("")
+        lines.append(f"+{file.added_lines()} −{file.removed_lines()} lines")
+        lines.append("")
         lines.append("```diff")
         lines.append(file.diff().rstrip())
         lines.append("```")
@@ -108,7 +133,7 @@ def render_markdown(record: RunRecord) -> str:
                 lines.append(f"`{command.command.splitlines()[0][:100]}`")
                 lines.append("")
                 lines.append("```")
-                lines.append((command.stderr or command.stdout or "").strip()[-1500:])
+                lines.append(command.output()[-1500:])
                 lines.append("```")
                 lines.append("")
 
@@ -116,7 +141,16 @@ def render_markdown(record: RunRecord) -> str:
     lines.append("")
     if record.tests_run:
         for test in record.tests_run:
-            lines.append(f"- `{test}`")
+            evidence = [
+                command for command in record.commands if test.strip() in command.command
+            ]
+            passed = [command for command in evidence if command.exit_code == 0]
+            if passed:
+                lines.append(f"- `{test}` — exit 0, {len(passed)} matching command(s)")
+            elif evidence:
+                lines.append(f"- `{test}` — ran but never exited 0")
+            else:
+                lines.append(f"- `{test}` — claimed, no matching command in the record")
     else:
         lines.append("- No verification command was recorded.")
     lines.append("")
@@ -155,7 +189,18 @@ def render_markdown(record: RunRecord) -> str:
         else:
             lines.append(f"{step.index}. **{step.kind}** · {step.detail[:160]}")
     lines.append("")
-    return "\n".join(l if isinstance(l, str) else str(l) for l in lines)
+    return "\n".join(line if isinstance(line, str) else str(line) for line in lines)
+
+
+def _plan_section(record: RunRecord) -> list[str]:
+    done = sum(1 for todo in record.todos if todo.status == "done")
+    lines = [f"## Plan ({done}/{len(record.todos)} done)", ""]
+    marks = {"done": "✓", "active": "→", "pending": "•", "blocked": "!"}
+    for todo in record.todos:
+        note = f" ({todo.note})" if todo.note else ""
+        lines.append(f"- {marks.get(todo.status, '•')} {todo.text}{note}")
+    lines.append("")
+    return lines
 
 
 def _rounds_section(record: RunRecord) -> list[str]:
@@ -179,11 +224,15 @@ def _rounds_section(record: RunRecord) -> list[str]:
         lines.append("")
         if entry.get("executor_summary"):
             lines.append(f"**Executor.** {entry['executor_summary']}")
+            lines.append("")
         if entry.get("files"):
             lines.append(f"**Files touched.** {', '.join(f'`{f}`' for f in entry['files'])}")
+            lines.append("")
         lines.append(f"**Commands in this round.** {entry.get('commands', 0)}")
+        lines.append("")
         if entry.get("summary"):
             lines.append(f"**Critic.** {entry['summary']}")
+            lines.append("")
         for defect in entry.get("defects") or []:
             where = f" ({defect.get('where')})" if defect.get("where") else ""
             change = f" → {defect.get('required_change')}" if defect.get("required_change") else ""
@@ -202,8 +251,6 @@ DIFF_BLOCK_RE = re.compile(r'(<pre><code class="language-diff">)(.*?)(</code></p
 
 
 def _colorize_diffs(markup: str) -> str:
-    """Turn diff code blocks into add/remove/context lines the eye can scan."""
-
     def replace(match: re.Match) -> str:
         head, body, tail = match.group(1), match.group(2), match.group(3)
         rendered = []
@@ -224,10 +271,10 @@ def _colorize_diffs(markup: str) -> str:
 
 def render_html(markdown_text: str) -> str:
     try:
-        import markdown as md  # type: ignore[import-not-found]
+        import markdown as md
 
         return _colorize_diffs(md.markdown(markdown_text, extensions=["fenced_code", "tables"]))
-    except Exception:  # pragma: no cover - fallback when the package is absent
+    except Exception:
         return f"<pre>{html.escape(markdown_text)}</pre>"
 
 

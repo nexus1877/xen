@@ -1,10 +1,3 @@
-"""One small vocabulary every model provider speaks.
-
-The agent loop only ever sees ``Message``, ``ToolCall`` and ``StreamEvent``.
-A provider's job is to translate its own wire format into those three and
-nothing else.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +25,7 @@ class ToolCall:
 
 @dataclass
 class Message:
-    role: str  # system | user | assistant | tool
+    role: str
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_call_id: str | None = None
@@ -49,10 +42,19 @@ class Message:
             }
         return {"role": self.role, "content": self.content}
 
+    def copy(self) -> "Message":
+        return Message(
+            role=self.role,
+            content=self.content,
+            tool_calls=list(self.tool_calls),
+            tool_call_id=self.tool_call_id,
+            name=self.name,
+        )
+
 
 @dataclass
 class StreamEvent:
-    kind: str  # text | tool_call | usage | error | end
+    kind: str
     text: str = ""
     tool_call: ToolCall | None = None
     usage: dict[str, int] = field(default_factory=dict)
@@ -70,15 +72,15 @@ class StreamEvent:
     def fail(cls, error: str) -> "StreamEvent":
         return cls(kind="error", error=error)
 
+    @classmethod
+    def note(cls, text: str) -> "StreamEvent":
+        return cls(kind="notice", text=text)
+
 
 class Provider:
-    """Base class. Subclasses implement ``stream``."""
-
     name: str = "provider"
     model: str = ""
-    #: False means the agent must use the text tool protocol instead.
     supports_tools: bool = True
-    #: True when the provider can be exercised without credentials.
     offline: bool = False
 
     async def stream(
@@ -88,9 +90,9 @@ class Provider:
         *,
         temperature: float = 0.2,
         max_tokens: int = 1600,
-    ) -> AsyncIterator[StreamEvent]:  # pragma: no cover - abstract
+    ) -> AsyncIterator[StreamEvent]:
         raise NotImplementedError
-        yield  # noqa: unreachable - keeps the signature an async generator
+        yield StreamEvent.fail("provider did not implement stream()")
 
     async def aclose(self) -> None:
         return None

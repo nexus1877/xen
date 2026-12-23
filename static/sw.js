@@ -1,4 +1,3 @@
-/* Xen service worker: cache the shell, never cache a run. */
 const CACHE = 'xen-v2';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
@@ -19,7 +18,6 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  // Streams and API calls always go to the network.
   if (request.method !== 'GET' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/report/')) {
     return;
   }

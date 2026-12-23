@@ -11,7 +11,7 @@ behind it, it is unverified, no matter how plausible it sounds.
 
 Rules:
 - A claim backed by a command with exit code 0 and matching output: verified.
-- A claim backed by a file whose diff shows the thing claimed: verified.
+- A claim backed by a file whose content shows the thing claimed: verified.
 - A claim about behaviour with no command that exercised it: unverified.
 - A claim that contradicts the record (says the test passed, the command exited non-zero):
   unverified, and say exactly which command proves otherwise.
@@ -28,7 +28,7 @@ Answer with JSON only, no prose before or after:
     {
       "claim": "the exact claim from the summary",
       "status": "verified" or "unverified",
-      "evidence": "the command, exit code, output or file diff that proves it, or 'no evidence in the record'"
+      "evidence": "the command, exit code, output or file content that proves it, or 'no evidence in the record'"
     }
   ],
   "required_change": "when verdict is changes, the smallest thing the executor must do to make the claim true"
@@ -43,7 +43,10 @@ Plan:
 Executor summary (the claims under review):
 {{ summary }}
 
-Files written (path, change, diff):
+The executor's own plan, as it stands:
+{{ plan_state }}
+
+Files written (path, change, content or diff):
 {{ files }}
 
 Commands run (command, exit code, output):

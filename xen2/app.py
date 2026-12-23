@@ -1,9 +1,9 @@
-"""FastAPI app: the shell, the streaming run, the run library and the report pages."""
-
 from __future__ import annotations
 
 import asyncio
 import json
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,7 +13,11 @@ from pydantic import BaseModel
 
 from . import __version__
 from .agent import Agent
+from .budget import Budget
 from .config import PROJECT_ROOT, Settings, load_settings
+from .products import ProductRunner
+from .products import catalog as product_catalog
+from .products import get as get_product
 from .providers import build_provider
 from .providers.base import Message
 from .report import render_html, render_markdown
@@ -32,15 +36,20 @@ if not knowledge_dir.exists():
 kb = KnowledgeBase(settings.data_dir / "kb.sqlite")
 if kb.count() == 0:
     kb.index_dir(knowledge_dir)
+product_runner = ProductRunner(settings, skills, registry, kb)
 
-app = FastAPI(title="Xen 2.0", version=__version__)
+app = FastAPI(title="Xen 2.1", version=__version__)
 STATIC = PROJECT_ROOT / "static"
 RUNS_DIR = settings.data_dir / "runs"
+RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
 _sessions: dict[str, list[Message]] = {}
-_run_lock = asyncio.Lock()
+_runs: dict[str, "RunState"] = {}
+_locks: dict[str, asyncio.Lock] = {}
+_slots = asyncio.Semaphore(max(1, settings.max_concurrent_runs))
 
 MULTI_CAPABLE = {"cloudflare", "stub"}
+SESSION_MESSAGES = 12
 
 
 class ChatRequest(BaseModel):
@@ -49,8 +58,66 @@ class ChatRequest(BaseModel):
     mode: str = ""
 
 
+class ProductRequest(BaseModel):
+    request: str
+    session_id: str = "default"
+
+
 class ResetRequest(BaseModel):
     session_id: str = "default"
+
+
+class RunState:
+    def __init__(self, run_id: str, task: str, session_id: str, mode: str, product: str = ""):
+        self.id = run_id
+        self.task = task
+        self.session_id = session_id
+        self.mode = mode
+        self.product = product
+        self.deliverable: dict | None = None
+        self.status = "running"
+        self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.started_monotonic = time.monotonic()
+        self.events: list[dict] = []
+        self.cancel = asyncio.Event()
+        self.subscribers: list[asyncio.Queue] = []
+        self.last_event_at = time.monotonic()
+        self.last_save_at = 0.0
+        self.record = None
+        self.error = ""
+
+    def stopping(self) -> bool:
+        return self.cancel.is_set()
+
+    def duration(self) -> float:
+        return round(time.monotonic() - self.started_monotonic, 2)
+
+    def publish(self, event: dict) -> None:
+        self.events.append(event)
+        self.last_event_at = time.monotonic()
+        for queue in list(self.subscribers):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+    def summary(self) -> dict:
+        return {
+            "id": self.id,
+            "task": self.task.splitlines()[0][:160] if self.task else "",
+            "status": self.status,
+            "started_at": self.started_at,
+            "mode": self.mode,
+            "model": provider.model,
+            "duration": self.duration(),
+            "files": len(self.record.changed_files()) if self.record else 0,
+            "commands": len(self.record.commands) if self.record else 0,
+            "rounds": len([r for r in (self.record.rounds or []) if r.get("index", 0) > 0]) if self.record else 0,
+            "degraded": bool(self.record and self.record.degraded),
+            "cancelled": bool(self.record and self.record.cancelled),
+            "product": self.product,
+            "live": True,
+        }
 
 
 def _check_token(request: Request) -> None:
@@ -66,7 +133,6 @@ def _sse(event: dict) -> str:
 
 
 def resolve_mode(requested: str) -> tuple[str, str]:
-    """Decide the mode for one request, and say so when it is downgraded."""
     want = (requested or settings.mode or "multi").lower()
     if want == "multi":
         if settings.resolved_provider() in MULTI_CAPABLE:
@@ -75,28 +141,37 @@ def resolve_mode(requested: str) -> tuple[str, str]:
     return "single", ""
 
 
-def make_runner(mode: str):
-    """One runner per request: a team holds per-run model state."""
+def make_runner(mode: str, should_stop, budget: Budget):
     if mode == "multi":
         return TeamAgent(
             settings,
             registry,
             skills,
-            planner=build_provider(settings, role="planner"),
-            executor=build_provider(settings, role="executor"),
-            critic=build_provider(settings, role="critic"),
-            verifier=build_provider(settings, role="verifier"),
+            planner=build_provider(settings, role="planner", should_stop=should_stop),
+            executor=build_provider(settings, role="executor", should_stop=should_stop),
+            critic=build_provider(settings, role="critic", should_stop=should_stop),
+            verifier=build_provider(settings, role="verifier", should_stop=should_stop),
             kb=kb,
+            budget=budget,
+            should_stop=should_stop,
         )
-    return Agent(build_provider(settings, role="executor"), registry, skills, settings, kb=kb)
+    return Agent(
+        build_provider(settings, role="executor", should_stop=should_stop),
+        registry,
+        skills,
+        settings,
+        kb=kb,
+        role="executor",
+        budget=budget,
+        should_stop=should_stop,
+    )
 
 
-# -- shell -----------------------------------------------------------------
 @app.get("/", response_class=HTMLResponse)
 async def index() -> HTMLResponse:
     page = STATIC / "index.html"
     if not page.exists():
-        return HTMLResponse("<h1>Xen</h1><p>static/index.html is missing.</p>", status_code=500)
+        return HTMLResponse("<h1>Xen 2.1</h1><p>static/index.html is missing.</p>", status_code=500)
     return HTMLResponse(page.read_text(encoding="utf-8"))
 
 
@@ -123,9 +198,9 @@ async def apple_icon() -> FileResponse:
     return FileResponse(STATIC / "icon-192.png", media_type="image/png")
 
 
-# -- api -------------------------------------------------------------------
 @app.get("/api/health")
 async def health() -> JSONResponse:
+    live = [state.summary() for state in _runs.values() if state.status == "running"]
     return JSONResponse(
         {
             "ok": True,
@@ -143,6 +218,7 @@ async def health() -> JSONResponse:
             "skills": len(skills.names()),
             "tools": registry.names(),
             "kb_chunks": kb.count(),
+            "running": live,
             "config": settings.public(),
         }
     )
@@ -157,30 +233,34 @@ async def config() -> JSONResponse:
             "default_mode": "multi" if settings.multi_model() else "single",
             "multi_available": multi_ok,
             "critic_rounds": settings.critic_rounds,
+            "context_tokens": settings.context_tokens,
             "models": {
                 "single": {"executor": settings.model_for("executor")},
                 "multi": {
                     "planner": settings.model_for("planner"),
                     "executor": settings.model_for("executor"),
                     "critic": settings.model_for("critic"),
+                    "verifier": settings.model_for("verifier"),
                 },
             },
-            "skills": [{"name": s.name, "description": s.description} for s in skills.all()],
+            "skills": [{"name": s.name, "description": s.description, "category": s.category} for s in skills.all()],
             "tools": registry.names(),
+            "search": settings.search_backend not in {"none", "off", "disabled"},
             "auth_required": bool(settings.auth_token),
         }
     )
 
 
 @app.get("/api/provider/check")
-async def provider_check(request: Request) -> JSONResponse:
-    """One tiny real call to the configured model. Costs a few tokens."""
+async def provider_check(request: Request, role: str = "executor") -> JSONResponse:
     _check_token(request)
-    probe = getattr(provider, "probe", None)
+    if settings.resolved_provider() == "stub":
+        return JSONResponse({"ok": True, "provider": "stub", "note": "stub provider: no live model to probe"})
+    probe_provider = build_provider(settings, role=role, retries=False, fallback=False)
+    probe = getattr(probe_provider, "probe", None)
     if probe is None:
-        return JSONResponse({"ok": provider.name == "stub", "provider": provider.name,
-                             "note": "no live probe for this provider"})
-    return JSONResponse({"provider": provider.name, **(await probe())})
+        return JSONResponse({"ok": False, "provider": probe_provider.name, "note": "no live probe for this provider"})
+    return JSONResponse({"provider": probe_provider.name, "model": probe_provider.model, "role": role, **(await probe())})
 
 
 @app.get("/api/skills")
@@ -188,6 +268,7 @@ async def list_skills() -> JSONResponse:
     return JSONResponse(
         {
             "count": len(skills.names()),
+            "index_chars": len(skills.index()),
             "skills": [
                 {
                     "name": skill.name,
@@ -202,17 +283,113 @@ async def list_skills() -> JSONResponse:
     )
 
 
-# -- runs ------------------------------------------------------------------
-def _save_run(record, events: list[dict]) -> None:
+def _save_run(record, events: list[dict], markdown_text: str = "", extra: dict | None = None) -> None:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
-    markdown_text = render_markdown(record)
-    (RUNS_DIR / f"{record.id}.md").write_text(markdown_text, encoding="utf-8")
+    (RUNS_DIR / f"{record.id}.md").write_text(markdown_text or render_markdown(record), encoding="utf-8")
+    payload = record.to_dict()
+    if extra:
+        payload.update(extra)
     (RUNS_DIR / f"{record.id}.json").write_text(
-        json.dumps(record.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     (RUNS_DIR / f"{record.id}.events.json").write_text(
-        json.dumps(events[-4000:], ensure_ascii=False), encoding="utf-8"
+        json.dumps(events[-6000:], ensure_ascii=False), encoding="utf-8"
     )
+
+
+def _save_events(state: RunState) -> None:
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    (RUNS_DIR / f"{state.id}.events.json").write_text(
+        json.dumps(state.events[-6000:], ensure_ascii=False), encoding="utf-8"
+    )
+    stub = RUNS_DIR / f"{state.id}.json"
+    if not stub.exists():
+        stub.write_text(
+            json.dumps(
+                {
+                    "id": state.id,
+                    "task": state.task,
+                    "status": "running",
+                    "started_at": state.started_at,
+                    "mode": state.mode,
+                    "model": provider.model,
+                    "duration": state.duration(),
+                    "files": [],
+                    "commands": [],
+                    "rounds": [],
+                    "degraded": False,
+                    "interrupted": False,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    state.last_save_at = time.monotonic()
+
+
+async def _run_session(state: RunState, history: list[Message], budget: Budget, notice: str) -> None:
+    async def emit(event: dict) -> None:
+        state.publish(event)
+        now = time.monotonic()
+        if now - state.last_save_at > 3.0:
+            _save_events(state)
+
+    async with _slots:
+        lock = _locks.setdefault(state.session_id, asyncio.Lock())
+        async with lock:
+            try:
+                if notice:
+                    await emit({"type": "notice", "text": notice})
+                await emit({"type": "mode", "mode": state.mode})
+                if state.product:
+                    product = get_product(state.product)
+                    if product is None:
+                        raise ValueError(f"unknown product: {state.product}")
+                    await emit({"type": "product", "slug": product.slug, "title": product.title,
+                                "deliverable": product.deliverable})
+                    result = await product_runner.run(
+                        product, state.task, emit=emit, should_stop=state.stopping, run_id=state.id
+                    )
+                    record = result.record
+                    state.record = record
+                    state.status = result.status
+                    state.deliverable = result.as_dict()
+                    await emit({"type": "deliverable", **result.as_dict()})
+                    await emit({"type": "report", "run_id": record.id, "status": state.status})
+                    await emit({"type": "done", "run_id": record.id, "status": state.status})
+                    _save_run(record, state.events, result.markdown(), {"product": result.as_dict()})
+                    conversation = _sessions.setdefault(state.session_id, [])
+                    conversation.append(Message("user", state.task))
+                    conversation.append(Message("assistant", record.summary or record.final_text))
+                    del conversation[:-SESSION_MESSAGES]
+                    return
+                runner = make_runner(state.mode, state.stopping, budget)
+                record = await runner.run(
+                    state.task, emit=emit, history=history, session_id=state.session_id, run_id=state.id
+                )
+                state.record = record
+                state.status = record.status
+                _save_run(record, state.events)
+                conversation = _sessions.setdefault(state.session_id, [])
+                conversation.append(Message("user", state.task))
+                conversation.append(Message("assistant", record.summary or record.final_text))
+                del conversation[:-SESSION_MESSAGES]
+            except asyncio.CancelledError:
+                state.status = "cancelled"
+                raise
+            except Exception as exc:
+                state.status = "error"
+                state.error = f"{type(exc).__name__}: {exc}"
+                state.publish({"type": "error", "message": state.error})
+                state.publish({"type": "done", "status": "error"})
+            finally:
+                _runs.pop(state.id, None)
+                for queue in list(state.subscribers):
+                    try:
+                        queue.put_nowait(None)
+                    except asyncio.QueueFull:
+                        pass
 
 
 @app.post("/api/chat")
@@ -221,56 +398,91 @@ async def chat(payload: ChatRequest, request: Request) -> StreamingResponse:
     task_text = (payload.message or "").strip()
     if not task_text:
         raise HTTPException(status_code=400, detail="message is empty")
-
     mode, notice = resolve_mode(payload.mode)
-    history = list(_sessions.get(payload.session_id, []))
+    return _stream_run(task_text, payload.session_id, mode, "", notice)
+
+
+def _stream_run(task_text: str, session_id: str, mode: str, product: str, notice: str = "") -> StreamingResponse:
+    history = list(_sessions.get(session_id or "default", []))
+    run_id = f"run-{uuid.uuid4().hex[:10]}"
+    state = RunState(run_id, task_text, session_id or "default", mode, product)
+    _runs[run_id] = state
+    budget = Budget(max_steps=settings.max_total_steps, max_tokens=settings.max_total_tokens)
+    _save_events(state)
+
+    worker = asyncio.create_task(_run_session(state, history, budget, notice))
+
+    async def watchdog() -> None:
+        deadline = time.monotonic() + max(60, settings.run_timeout)
+        while not worker.done():
+            if time.monotonic() > deadline:
+                state.publish({"type": "notice", "text": f"run timeout of {settings.run_timeout}s reached, stopping"})
+                state.cancel.set()
+                return
+            await asyncio.sleep(1.0)
+
+    guard = asyncio.create_task(watchdog())
+    worker.add_done_callback(lambda _: guard.cancel())
 
     async def stream():
-        queue: asyncio.Queue = asyncio.Queue()
-        events: list[dict] = []
-
-        async def emit(event: dict) -> None:
-            events.append(event)
-            await queue.put(event)
-
-        async def run() -> None:
-            async with _run_lock:
-                try:
-                    if notice:
-                        await emit({"type": "notice", "text": notice})
-                    await emit({"type": "mode", "mode": mode})
-                    record = await make_runner(mode).run(
-                        task_text, emit=emit, history=history, session_id=payload.session_id
-                    )
-                    _save_run(record, events)
-                    conversation = _sessions.setdefault(payload.session_id, [])
-                    conversation.append(Message("user", task_text))
-                    conversation.append(Message("assistant", record.summary or record.final_text))
-                    del conversation[:-12]
-                except Exception as exc:  # noqa: BLE001 - surface it in the stream
-                    await emit({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
-                    await emit({"type": "done", "status": "error"})
-                finally:
-                    await queue.put(None)
-
-        worker = asyncio.create_task(run())
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10000)
+        state.subscribers.append(queue)
+        for event in list(state.events):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                break
+        yield _sse({"type": "start", "run_id": run_id, "mode": mode, "product": product})
         try:
             while True:
-                event = await queue.get()
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=max(5, settings.heartbeat_seconds))
+                except asyncio.TimeoutError:
+                    if state.status == "running":
+                        yield _sse({"type": "ping", "elapsed": state.duration()})
+                        continue
+                    break
                 if event is None:
                     break
                 yield _sse(event)
                 if event.get("type") == "done":
                     break
         finally:
-            if not worker.done():
-                worker.cancel()
+            if queue in state.subscribers:
+                state.subscribers.remove(queue)
 
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
     )
+
+
+@app.get("/api/products")
+async def list_products() -> JSONResponse:
+    return JSONResponse({"products": product_catalog()})
+
+
+@app.post("/api/products/{slug}")
+async def run_product(slug: str, payload: ProductRequest, request: Request) -> StreamingResponse:
+    _check_token(request)
+    product = get_product(slug)
+    if product is None:
+        raise HTTPException(status_code=404, detail=f"unknown product: {slug}")
+    text = (payload.request or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="request is empty")
+    return _stream_run(text, payload.session_id, product.mode, product.slug)
+
+
+@app.post("/api/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request) -> JSONResponse:
+    _check_token(request)
+    state = _runs.get(run_id)
+    if state is None:
+        return JSONResponse({"ok": False, "detail": "no live run with that id"}, status_code=404)
+    state.cancel.set()
+    return JSONResponse({"ok": True, "run_id": run_id, "status": "cancelling"})
 
 
 @app.post("/api/reset")
@@ -290,11 +502,19 @@ def _run_index() -> list[dict]:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
+            run_id = data.get("id")
+            live = _runs.get(run_id)
+            status = data.get("status")
+            if live is not None:
+                items.append(live.summary())
+                continue
+            if status == "running":
+                status = "interrupted"
             items.append(
                 {
-                    "id": data.get("id"),
+                    "id": run_id,
                     "task": (data.get("task") or "").strip().splitlines()[0][:160],
-                    "status": data.get("status"),
+                    "status": status,
                     "started_at": data.get("started_at"),
                     "mode": data.get("mode", "single"),
                     "model": data.get("model", ""),
@@ -303,6 +523,8 @@ def _run_index() -> list[dict]:
                     "commands": len(data.get("commands") or []),
                     "rounds": len([r for r in (data.get("rounds") or []) if r.get("index", 0) > 0]),
                     "degraded": data.get("degraded", False),
+                    "cancelled": data.get("cancelled", False),
+                    "live": False,
                 }
             )
     return items
@@ -326,10 +548,13 @@ async def get_run(run_id: str) -> JSONResponse:
 
 @app.get("/api/runs/{run_id}/events")
 async def get_run_events(run_id: str) -> JSONResponse:
+    live = _runs.get(run_id)
+    if live is not None:
+        return JSONResponse({"events": live.events, "live": True})
     path = RUNS_DIR / f"{run_id}.events.json"
     if not path.exists():
         raise HTTPException(status_code=404, detail="no transcript for this run")
-    return JSONResponse({"events": json.loads(path.read_text(encoding="utf-8"))})
+    return JSONResponse({"events": json.loads(path.read_text(encoding="utf-8")), "live": False})
 
 
 @app.get("/api/runs/{run_id}/markdown", response_class=PlainTextResponse)
@@ -354,7 +579,7 @@ def _report_shell(run_id: str, body: str) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#08090c">
-<title>Xen report · {run_id}</title>
+<title>Xen 2.1 report · {run_id}</title>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {{ color-scheme: dark; --line:#1b2130; --dim:#8b96a8; --text:#e8ecf3; }}

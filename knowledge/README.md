@@ -13,4 +13,6 @@ Good things to put here:
 - glossary: what "nova", "Strix", "Luau" mean in this workspace
 
 The index is rebuilt only when the database is empty, so after adding files
-either delete `XEN_DATA_DIR/kb.sqlite` or call `kb_add`.
+either delete `XEN_DATA_DIR/kb.sqlite` or call `kb_add`. A file that is already
+indexed under the same source and title is skipped, so restarting does not
+duplicate it.

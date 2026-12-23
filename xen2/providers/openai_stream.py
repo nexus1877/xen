@@ -1,14 +1,3 @@
-"""Shared streaming reader for OpenAI-style chat completions.
-
-Cloudflare Workers AI, OpenAI, OpenRouter, Groq, vLLM and llama.cpp's server all
-speak the same SSE shape, so one reader serves them all. It normalises:
-
-* ``delta.content``            -> StreamEvent(kind="text")
-* ``delta.tool_calls``         -> accumulated per index, emitted once complete
-* ``usage``                    -> StreamEvent(kind="usage")
-* HTTP / JSON errors           -> StreamEvent(kind="error")
-"""
-
 from __future__ import annotations
 
 import json
