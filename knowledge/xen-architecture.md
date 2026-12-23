@@ -1,4 +1,4 @@
-# Xen 2.1 architecture notes
+# Xen architecture notes
 
 Xen is a harness, not a model. The model is a provider behind one interface;
 everything that makes it useful is the harness around it: the plan, the tools, the
