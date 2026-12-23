@@ -1,6 +1,6 @@
 {
-  "name": "Xen 2.1",
-  "short_name": "Xen 2.1",
+  "name": "Xen",
+  "short_name": "Xen",
   "description": "An agent that builds, runs and reviews its own code.",
   "start_url": "/",
   "scope": "/",
