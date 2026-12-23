@@ -173,10 +173,11 @@ xen2/
   providers/
     base.py         Message / ToolCall / StreamEvent, the only vocabulary
     cloudflare.py   Workers AI (OpenAI-compatible endpoint)
+    gemini.py       Google AI Studio free tier (OpenAI-compatible endpoint)
     openai_compat.py OpenAI, OpenRouter, Groq, vLLM, llama.cpp server
     local_gguf.py   llama-cpp-python, offline fallback
     openai_stream.py one SSE reader for all of the above
-    retry.py        transient-error retries and a fallback model
+    retry.py        retries, a fallback model and a fallback provider
     stub.py         scripted provider: the harness with no model at all
   tools/
     base.py         schema, coercion, registry, read-only flag
@@ -236,11 +237,16 @@ temporary workspace.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `XEN_PROVIDER` | `auto` | `auto`, `cloudflare`, `openai`, `local`, `stub` |
+| `XEN_PROVIDER` | `auto` | `auto`, `cloudflare`, `gemini`, `openai`, `local`, `stub` |
 | `CLOUDFLARE_ACCOUNT_ID` | - | Cloudflare account id |
 | `CLOUDFLARE_API_TOKEN` | - | token with Workers AI permission |
 | `XEN_CF_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Workers AI model for single-model runs |
 | `XEN_FALLBACK_MODEL` | - | second model id used when the primary refuses |
+| `XEN_FALLBACK_PROVIDER` | - | second provider used when the primary errors, refuses or runs out of quota: `gemini`, `openai`, `cloudflare` |
+| `GEMINI_API_KEY` | - | free key from https://aistudio.google.com/apikey |
+| `XEN_GEMINI_MODEL` | `gemini-helium` | Gemini model for every role; `gemini-3.8-flash` and `gemini-3.5-flash-lite` are also on the free tier |
+| `XEN_GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Gemini's OpenAI-compatible base |
+| `XEN_GEMINI_PLANNER_MODEL` / `..._EXECUTOR_MODEL` / `..._CRITIC_MODEL` / `..._VERIFIER_MODEL` | - | per-role Gemini overrides |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `XEN_OPENAI_MODEL` | - | any OpenAI-compatible endpoint |
 | `XEN_LOCAL_MODEL` | - | path to a `.gguf` for offline use |
 | `XEN_MAX_STEPS` | `24` | model turns in one round |
@@ -267,9 +273,13 @@ temporary workspace.
 | `XEN_CRITIC_MODEL` / `XEN_VERIFIER_MODEL` | `@cf/openai/gpt-oss-120b` / `@cf/mistralai/mistral-small-3.1-24b-instruct` | reviewer model ids |
 | `XEN_CRITIC_ROUNDS` | `3` | review rounds before the run stops with an open issue |
 
-`auto` picks Cloudflare when the account id and token are present, then a local
-GGUF, then an OpenAI-compatible key, and falls back to the stub. The UI shows
-which one is live.
+`auto` picks Cloudflare when the account id and token are present, then Gemini,
+then a local GGUF, then an OpenAI-compatible key, and falls back to the stub. The
+UI shows which one is live and which provider stands behind it.
+
+Set `XEN_FALLBACK_PROVIDER=gemini` with a `GEMINI_API_KEY` and a Workers AI failure
+(quota, 5xx, a dropped stream, a model that refuses) continues on Gemini in the
+same run instead of ending it. The run report marks that run as degraded.
 
 ## API
 

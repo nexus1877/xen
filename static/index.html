@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#07080b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Xen 2.1">
-<title>Xen 2.1</title>
+<meta name="apple-mobile-web-app-title" content="Xen 2.2">
+<title>Xen 2.2</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon-192.png">
@@ -383,7 +383,7 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="mark">X</div>
-      <div><b>Xen 2.1</b><span id="sideProvider">connecting…</span></div>
+      <div><b>Xen 2.2</b><span id="sideProvider">connecting…</span></div>
     </div>
     <button class="new-run" id="newRun">＋ New run</button>
     <div class="filter"><input id="runFilter" type="search" placeholder="Filter runs" aria-label="Filter runs"></div>
@@ -400,7 +400,7 @@
     <header class="topbar">
       <button class="icon-btn" id="menuBtn" aria-label="Open menu">☰</button>
       <div class="titles">
-        <b>Xen 2.1</b>
+        <b>Xen 2.2</b>
         <span id="subtitle">connecting…</span>
       </div>
       <span class="chip" id="providerChip">…</span>
@@ -876,14 +876,15 @@ async function loadConfig() {
     if (!cfg.multi_available) {
       state.mode = 'single';
       $('modeMulti').disabled = true;
-      $('modeMulti').title = 'Needs Workers AI';
+      $('modeMulti').title = 'This provider has no native tool calls';
     }
     setMode(state.mode, true);
     $('providerChip').textContent = cfg.provider;
     $('providerChip').className = 'chip ' + (cfg.provider === 'stub' ? 'stub' : 'live');
+    const suffix = cfg.fallback_provider ? ' + ' + cfg.fallback_provider : '';
     $('sideProvider').textContent = cfg.provider === 'stub'
       ? 'stub mode · no model key'
-      : cfg.provider + ' · ' + shortModel(cfg.models.single.executor);
+      : cfg.provider + suffix + ' · ' + shortModel(cfg.models.single.executor) + ' · v' + (cfg.version || APP_VERSION);
     $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools · ${cfg.critic_rounds} review rounds`;
     $('sideModels').textContent = cfg.multi_available ? 'multi-model ready' : 'single model';
   } catch (err) {
@@ -1042,31 +1043,13 @@ async function sendMessage(text) {
     const body = state.product
       ? { request: message, session_id: sessionId }
       : { message, session_id: sessionId, mode: state.mode };
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok || !res.body) {
-      addNotice('Request failed: HTTP ' + res.status);
-      return;
-    }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop();
-      for (const chunk of chunks) {
-        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
-        if (!line) continue;
-        let event;
-        try { event = JSON.parse(line.slice(6)); } catch (e) { continue; }
-        renderEvent(event);
-      }
+    const outcome = await streamRun(url, body, renderEvent);
+    if (!outcome.finished) {
+      addNotice(
+        outcome.error
+          ? 'Connection lost: ' + outcome.error + ' — the run keeps going on the server; reopen it from the sidebar.'
+          : 'The stream ended before the run did; open the run from the sidebar to follow it.'
+      );
     }
   } catch (err) {
     addNotice('Connection lost: ' + err.message + ' — the run keeps going on the server; reopen it from the sidebar.');
@@ -1081,6 +1064,88 @@ async function sendMessage(text) {
     inputEl.focus();
     loadRuns();
   }
+}
+
+async function readStream(res, onEvent, track) {
+  if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split('\n\n');
+    buffer = chunks.pop();
+    for (const chunk of chunks) {
+      let id = null;
+      let payload = null;
+      for (const line of chunk.split('\n')) {
+        if (line.startsWith('id: ')) id = parseInt(line.slice(4), 10);
+        else if (line.startsWith('data: ')) payload = line.slice(6);
+      }
+      if (id !== null && !isNaN(id) && id > track.seq) track.seq = id;
+      if (payload === null) continue;
+      let event;
+      try { event = JSON.parse(payload); } catch (e) { continue; }
+      if (typeof event.seq === 'number' && event.seq > track.seq) track.seq = event.seq;
+      if (event.type === 'start' && event.run_id) track.runId = event.run_id;
+      if (event.type === 'done') track.finished = true;
+      onEvent(event);
+      if (track.finished) return;
+    }
+  }
+}
+
+async function runStatus(runId) {
+  try {
+    const res = await fetch('/api/runs/' + encodeURIComponent(runId), { cache: 'no-store' });
+    if (!res.ok) return 'unknown';
+    const data = await res.json();
+    return (data.run && data.run.status) || 'unknown';
+  } catch (e) {
+    return 'unknown';
+  }
+}
+
+async function streamRun(url, body, onEvent) {
+  const track = { seq: 0, runId: null, finished: false };
+  let error = '';
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    await readStream(res, onEvent, track);
+  } catch (err) {
+    error = err.message || String(err);
+  }
+  let attempt = 0;
+  let announced = false;
+  while (!track.finished && track.runId && attempt < 8) {
+    if (!announced) {
+      addNotice('Connection dropped; reconnecting to the run…');
+      announced = true;
+    }
+    attempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 400 * Math.pow(2, attempt))));
+    try {
+      const res = await fetch(
+        '/api/runs/' + encodeURIComponent(track.runId) + '/stream?after=' + track.seq,
+        { cache: 'no-store' }
+      );
+      await readStream(res, onEvent, track);
+      error = '';
+    } catch (err) {
+      error = err.message || String(err);
+      continue;
+    }
+    if (track.finished) break;
+    const status = await runStatus(track.runId);
+    if (status !== 'running') break;
+  }
+  return { finished: track.finished, error: error };
 }
 
 function modeModels() {
@@ -1137,9 +1202,37 @@ if (window.visualViewport) {
   sync();
 }
 
+const APP_VERSION = '2.2.0';
+
+async function checkVersion() {
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    const data = await res.json();
+    if (data.version && data.version !== APP_VERSION) {
+      if (sessionStorage.getItem('xen.reloaded') === data.version) return;
+      sessionStorage.setItem('xen.reloaded', data.version);
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((reg) => reg.update().catch(() => {})));
+      }
+      location.reload();
+      return;
+    }
+    sessionStorage.removeItem('xen.reloaded');
+  } catch (e) {}
+}
+
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  const hadController = !!navigator.serviceWorker.controller;
+  window.addEventListener('load', async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+      reg.update().catch(() => {});
+    } catch (e) {}
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return;
+    location.reload();
   });
 }
 
@@ -1151,6 +1244,7 @@ loadProducts().then(() => {
   selectProduct(state.product);
 });
 showEmptyState();
+checkVersion();
 loadConfig();
 loadRuns().then(() => {
   const deepLink = hashRunId();

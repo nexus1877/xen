@@ -256,6 +256,7 @@ class TeamAgent:
         feedback = ""
         approved = False
         verifier_sent_back = 0
+        previous_defects = ""
         rounds = max(1, int(self.settings.critic_rounds))
         carry: list[Message] | None = None
 
@@ -269,7 +270,7 @@ class TeamAgent:
                 record.open_issues.append(exhausted)
                 break
             await emit({"type": "round", "index": index, "phase": "executor", "rounds": rounds})
-            executor_task = self._first_task(task, plan) if index == 1 else self._repair_task(task, feedback)
+            executor_task = self._first_task(task, plan) if index == 1 else self._repair_task(task, feedback, attempt)
             agent = Agent(
                 self.executor,
                 self.registry,
@@ -392,6 +393,20 @@ class TeamAgent:
                 break
 
             feedback = verdict.as_feedback()
+            signature = json.dumps(verdict.defects, sort_keys=True, ensure_ascii=False, default=str)
+            if signature == previous_defects:
+                record.open_issues.append(
+                    f"round {index}: the same defects came back after a repair round, so the loop stopped "
+                    f"instead of repeating it: {verdict.summary or 'see round ' + str(index)}"
+                )
+                await emit(
+                    {
+                        "type": "notice",
+                        "text": "the same defects survived a repair round; stopping the loop instead of repeating it",
+                    }
+                )
+                break
+            previous_defects = signature
             if index == rounds:
                 record.open_issues.append(
                     f"after {rounds} round(s) the critic still requested changes: {verdict.summary or 'see round ' + str(index)}"
@@ -425,11 +440,14 @@ class TeamAgent:
         return f"Task: {task}{plan_block}"
 
     @staticmethod
-    def _repair_task(task: str, feedback: str) -> str:
+    def _repair_task(task: str, feedback: str, attempt: RunRecord | None = None) -> str:
+        failures = _failure_brief(attempt) if attempt is not None else ""
         return (
             "Repair: a separate reviewer checked the previous attempt against the task and found these defects.\n\n"
             f"{feedback}\n\n"
-            "Fix exactly these, keep everything that already works, and re-run the checks. "
+            + (f"Commands that failed in the previous attempt:\n{failures}\n\n" if failures else "")
+            + "Fix exactly these, keep everything that already works, and re-run the checks. "
+            "Change something before you re-run a command that already failed twice. "
             "The workspace already holds the previous attempt.\n\n"
             f"Task: {task}"
         )
@@ -449,6 +467,20 @@ def _file_brief(record: RunRecord, limit: int = 6, diff_chars: int = 1200, full_
     if len(changed) > limit:
         blocks.append(f"... and {len(changed) - limit} more changed files")
     return "\n\n".join(blocks)
+
+
+def _failure_brief(record: RunRecord, limit: int = 4) -> str:
+    lines: list[str] = []
+    for command in record.commands:
+        if command.exit_code in (0, None):
+            continue
+        first = command.command.splitlines()[0][:120]
+        lines.append(f"$ {first} -> exit {command.exit_code}")
+        tail = command.output().strip().splitlines()[-4:]
+        lines.extend(f"    {line[:200]}" for line in tail)
+        if len(lines) >= limit * 5:
+            break
+    return "\n".join(lines)
 
 
 def _command_brief(record: RunRecord) -> str:
