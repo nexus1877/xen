@@ -1,4 +1,4 @@
-# Xen 2.1
+# Xen
 
 An agent harness that writes code, runs it, reads the output, and fixes what
 breaks. It runs on Render's free tier because the model lives on Cloudflare
@@ -32,7 +32,7 @@ The report is built from the execution record, not from the model's memory. If
 the model says a test passed, the record shows the command and its exit code, or
 the report flags the claim as unproven.
 
-## What is new in 2.1
+## What is new in this release
 
 Everything below is in the code, not in the prose.
 

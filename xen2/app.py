@@ -38,7 +38,7 @@ if kb.count() == 0:
     kb.index_dir(knowledge_dir)
 product_runner = ProductRunner(settings, skills, registry, kb)
 
-app = FastAPI(title="Xen 2.1", version=__version__)
+app = FastAPI(title="Xen", version=__version__)
 STATIC = PROJECT_ROOT / "static"
 RUNS_DIR = settings.data_dir / "runs"
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
@@ -176,7 +176,7 @@ def make_runner(mode: str, should_stop, budget: Budget):
 async def index() -> HTMLResponse:
     page = STATIC / "index.html"
     if not page.exists():
-        return HTMLResponse("<h1>Xen 2.2</h1><p>static/index.html is missing.</p>", status_code=500)
+        return HTMLResponse("<h1>Xen</h1><p>static/index.html is missing.</p>", status_code=500)
     return HTMLResponse(
         page.read_text(encoding="utf-8"),
         headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
@@ -657,7 +657,7 @@ def _report_shell(run_id: str, body: str) -> str:
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#08090c">
-<title>Xen 2.1 report · {run_id}</title>
+<title>Xen report · {run_id}</title>
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {{ color-scheme: dark; --line:#1b2130; --dim:#8b96a8; --text:#e8ecf3; }}
