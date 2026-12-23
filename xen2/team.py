@@ -8,7 +8,7 @@ from typing import Callable
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from .agent import Agent, Emit, _noop, verify_record
+from .agent import Agent, Emit, _noop, is_conversational, quick_reply, verify_record
 from .budget import Budget
 from .config import Settings
 from .providers.base import Message, Provider
@@ -228,6 +228,16 @@ class TeamAgent:
         run_id: str = "",
     ) -> RunRecord:
         emit = emit or _noop
+        if self.executor_prompt_fn is None and is_conversational(task):
+            return await quick_reply(
+                self.executor,
+                self.settings,
+                task,
+                emit=emit,
+                history=history,
+                session_id=session_id,
+                run_id=run_id,
+            )
         record = RunRecord(
             task=task,
             provider="multi",

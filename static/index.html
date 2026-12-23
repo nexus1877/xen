@@ -380,6 +380,7 @@ const state = {
   liveTimer: null,
   product: '',
   products: [],
+  lastMeta: null,
 };
 
 function el(tag, cls, text) {
@@ -436,11 +437,12 @@ function showRunHeader(meta) {
 }
 
 function newView() {
-  return { bubble: null, userTurn: null, count: 0 };
+  return { bubble: null, round: undefined, userTurn: null, count: 0 };
 }
 function clearTranscript() {
   transcriptEl.innerHTML = '';
   state.view = newView();
+  state.lastMeta = null;
 }
 function stopLive() {
   if (state.liveTimer) { clearInterval(state.liveTimer); state.liveTimer = null; }
@@ -506,7 +508,11 @@ function addUserTurn(text) {
   state.view.bubble = null;
   scrollDown(true);
 }
-function addSay(text, cls) {
+function addSay(text, round) {
+  if (state.view.bubble && round !== undefined && state.view.round !== undefined && round !== state.view.round) {
+    state.view.bubble = null;
+  }
+  state.view.round = round;
   if (!state.view.bubble) {
     const wrap = el('div', 'turn agent');
     wrap.appendChild(el('div', 'who', 'xen'));
@@ -540,11 +546,12 @@ function renderEvent(event) {
       state.activeRun = event.run_id;
       break;
     case 'text':
-      addSay(event.delta || '');
+      addSay(event.delta || '', event.round);
       break;
     case 'meta':
       markFinal();
-      showRunHeader(event);
+      state.lastMeta = { id: event.id || state.currentId, status: event.status, turns: event.turns, duration: event.duration, usage: event.usage };
+      showRunHeader(state.lastMeta);
       break;
     case 'report':
       markFinal();
@@ -555,7 +562,14 @@ function renderEvent(event) {
     case 'done':
       markFinal();
       state.activeRun = null;
-      showRunHeader({ id: state.currentId, status: event.status || 'finished' });
+      const last = state.lastMeta || {};
+      showRunHeader({
+        id: state.currentId,
+        status: event.status || 'finished',
+        turns: last.turns,
+        duration: last.duration,
+        usage: last.usage,
+      });
       break;
     default:
       break;
@@ -859,7 +873,7 @@ if (window.visualViewport) {
   sync();
 }
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 
 async function checkVersion() {
   try {

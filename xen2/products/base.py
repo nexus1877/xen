@@ -7,6 +7,8 @@ from typing import Callable
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from ..prompt import IDENTITY, LEAD
+
 from ..agent import Agent, Emit
 from ..config import Settings
 from ..report import render_markdown
@@ -55,7 +57,7 @@ class Product:
             skill = skills.get(name)
             if skill is not None:
                 bodies.append(skill.render())
-        return template.render(
+        return LEAD + "\n" + IDENTITY + "\n" + template.render(
             product=self,
             request=request,
             skill_index=skills.index(),
