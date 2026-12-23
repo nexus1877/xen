@@ -781,3 +781,256 @@ def test_a_product_run_returns_a_checked_deliverable(settings, monkeypatch):
     assert result.deliverable["review"]["findings"][0]["file"] == "app.py"
     assert result.gaps == []
     assert "# Xen Code Reviewer" in result.markdown()
+
+
+class _ScriptedProvider:
+
+    name = "scripted"
+    model = "scripted-1"
+    supports_tools = False
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.turn = 0
+
+    async def stream(self, messages, tools=None, **kwargs):
+        from xen2.providers.base import StreamEvent
+
+        index = min(self.turn, len(self.turns) - 1)
+        self.turn += 1
+        yield StreamEvent.say(self.turns[index])
+
+
+def _run_scripted(settings, turns, task="do the thing"):
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = Agent(_ScriptedProvider(turns), build_registry(), skills, settings)
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    record = asyncio.run(agent.run(task, emit=emit))
+    return record, events
+
+
+def test_control_tokens_never_reach_tool_arguments(settings):
+    turns = [
+        '```tool\n{"name": "write_file", "arguments": {"path": "tok.txt", '
+        '"content": "<|im_start|>hello<|im_end|>\\n"}}\n```',
+        '```tool\n{"name": "finish", "arguments": {"summary": "wrote tok.txt", "tests_run": []}}\n```',
+    ]
+    record, _ = _run_scripted(settings, turns)
+    assert record.status == "finished"
+    assert (settings.workspace / "tok.txt").read_text() == "hello\n"
+
+
+def test_a_cut_tool_call_is_refused_and_writes_nothing(settings):
+    turns = [
+        '```tool\n{"name": "write_file", "arguments": {"path": "cut.txt", "content": "half a fi\n```',
+        '```tool\n{"name": "finish", "arguments": {"summary": "stopped after the cut", "tests_run": []}}\n```',
+    ]
+    record, events = _run_scripted(settings, turns)
+    assert not (settings.workspace / "cut.txt").exists()
+    failures = [event for event in events if event.get("type") == "tool_result" and not event.get("ok")]
+    assert failures and "cut off" in failures[0]["output"]
+    assert any("cut off" in note for note in record.notes)
+
+
+def test_a_duplicate_call_in_one_turn_runs_once(settings):
+    block = '```tool\n{"name": "write_file", "arguments": {"path": "dup.txt", "content": "one\\n"}}\n```\n'
+    turns = [
+        block + block,
+        '```tool\n{"name": "finish", "arguments": {"summary": "wrote dup.txt", "tests_run": []}}\n```',
+    ]
+    record, events = _run_scripted(settings, turns)
+    starts = [event for event in events if event.get("type") == "tool_start" and event.get("name") == "write_file"]
+    assert len(starts) == 1
+    assert (settings.workspace / "dup.txt").read_text() == "one\n"
+
+
+def test_edit_file_matches_across_indentation_and_says_when_already_applied(settings):
+    from xen2.runrecord import RunRecord
+    from xen2.tools.base import ToolContext, ToolError
+    from xen2.tools.files import edit_file, write_file
+
+    ctx = ToolContext(workspace=settings.workspace, settings=settings, run=RunRecord(task="edit"), skills=None)
+    asyncio.run(write_file(ctx, "code.py", "def f():\n    return 1\n"))
+
+    result = asyncio.run(edit_file(ctx, "code.py", "def f():\n        return 1\n", "def f():\n    return 2\n"))
+    assert result.ok, result.output
+    assert result.meta["match"] == "whitespace"
+    assert (settings.workspace / "code.py").read_text() == "def f():\n    return 2\n"
+
+    again = asyncio.run(edit_file(ctx, "code.py", "def f():\n    return 1\n", "def f():\n    return 2\n"))
+    assert again.ok and again.meta["match"] == "already-applied"
+
+    try:
+        asyncio.run(edit_file(ctx, "code.py", "def g():\n    return 3\n", "def g():\n    return 4\n"))
+    except ToolError as exc:
+        assert "not in the file" in str(exc)
+    else:
+        raise AssertionError("a miss must not silently rewrite the file")
+
+
+def test_gemini_is_a_first_class_provider_and_the_fallback(monkeypatch):
+    from xen2.providers import build_provider
+    from xen2.providers.gemini import GeminiProvider
+    from xen2.providers.retry import FallbackProvider
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "acct")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
+    monkeypatch.setenv("XEN_PROVIDER", "cloudflare")
+    monkeypatch.setenv("XEN_FALLBACK_PROVIDER", "gemini")
+
+    configured = load_settings()
+    assert configured.resolved_provider() == "cloudflare"
+    assert configured.resolved_fallback() == "gemini"
+
+    chain = build_provider(configured, retries=False)
+    assert isinstance(chain, FallbackProvider)
+    assert isinstance(chain.secondary, GeminiProvider)
+    assert chain.secondary.base_url == "https://generativelanguage.googleapis.com/v1beta/openai"
+    assert chain.secondary.model == configured.gemini_model
+
+    monkeypatch.setenv("XEN_PROVIDER", "gemini")
+    direct = build_provider(load_settings(), retries=False, fallback=False)
+    assert isinstance(direct, GeminiProvider)
+
+
+def test_gemini_without_a_key_reports_instead_of_calling_out(monkeypatch):
+    from xen2.providers.gemini import GeminiProvider
+
+    async def collect():
+        events = []
+        async for event in GeminiProvider(api_key="", model="gemini-helium").stream([Message("user", "hi")]):
+            events.append(event)
+        return events
+
+    events = asyncio.run(collect())
+    assert events and events[0].kind == "error"
+    assert "GEMINI_API_KEY" in events[0].error
+
+
+class _FailingProvider:
+
+    name = "primary"
+    model = "primary-1"
+    supports_tools = True
+
+    def __init__(self, error):
+        self.error = error
+
+    async def stream(self, messages, tools=None, **kwargs):
+        from xen2.providers.base import StreamEvent
+
+        yield StreamEvent.fail(self.error)
+
+
+class _WorkingProvider:
+
+    name = "backup"
+    model = "backup-1"
+    supports_tools = True
+
+    async def stream(self, messages, tools=None, **kwargs):
+        from xen2.providers.base import StreamEvent
+
+        yield StreamEvent.say("the backup answered")
+
+
+def test_the_fallback_provider_takes_over_when_the_primary_is_refused():
+    from xen2.providers.base import Message
+    from xen2.providers.retry import FallbackProvider
+
+    async def collect():
+        provider = FallbackProvider(_FailingProvider("HTTP 401 unauthorized"), _WorkingProvider())
+        events = []
+        async for event in provider.stream([Message("user", "hi")]):
+            events.append(event)
+        return provider, events
+
+    provider, events = asyncio.run(collect())
+    assert provider.used_fallback is True
+    assert any(event.kind == "text" and "backup" in event.text for event in events)
+
+
+def test_a_dropped_stream_resumes_from_the_last_event(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv("XEN_PROVIDER", "stub")
+    monkeypatch.setenv("XEN_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("XEN_DATA_DIR", str(tmp_path / "data"))
+
+    from fastapi.testclient import TestClient
+    import xen2.app as appmod
+    from xen2.runrecord import RunRecord
+
+    class ScriptedRunner:
+        def __init__(self):
+            pass
+
+        async def run(self, task, *, emit=None, history=None, session_id="", run_id=""):
+            record = RunRecord(task=task, **({"id": run_id} if run_id else {}))
+            for index in range(4):
+                await emit({"type": "text", "delta": f"line {index}\n"})
+            record.summary = "four lines"
+            record.finish("finished")
+            await emit({"type": "done", "run_id": record.id, "status": record.status})
+            return record
+
+    monkeypatch.setattr(appmod, "make_runner", lambda mode, should_stop, budget: ScriptedRunner())
+    client = TestClient(appmod.app)
+
+    with client.stream("POST", "/api/chat", json={"message": "four lines", "mode": "single"}) as response:
+        body = "".join(response.iter_text())
+    run_id = [line for line in body.splitlines() if line.startswith("data: ")][0]
+    run_id = json.loads(run_id[6:])["run_id"]
+
+    for _ in range(30):
+        listing = [run for run in client.get("/api/runs").json()["runs"] if run["id"] == run_id]
+        if listing and listing[0]["status"] != "running":
+            break
+        time.sleep(0.05)
+
+    with client.stream("GET", f"/api/runs/{run_id}/stream?after=2") as response:
+        resumed = "".join(response.iter_text())
+
+    events = [json.loads(line[6:]) for line in resumed.splitlines() if line.startswith("data: ")]
+    assert events, "the resume stream returned nothing"
+    assert all(event.get("seq", 0) > 2 for event in events)
+    assert events[-1]["type"] == "done"
+
+
+def test_the_service_worker_is_versioned_per_build(tmp_path, monkeypatch):
+    monkeypatch.setenv("XEN_PROVIDER", "stub")
+    monkeypatch.setenv("XEN_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("XEN_DATA_DIR", str(tmp_path / "data"))
+
+    from fastapi.testclient import TestClient
+    import xen2.app as appmod
+    from xen2 import __version__
+
+    client = TestClient(appmod.app)
+    response = client.get("/sw.js")
+    assert response.status_code == 200
+    assert "__XEN_VERSION__" not in response.text
+    assert __version__ in response.text
+    assert "skipWaiting" in response.text
+    assert response.headers["cache-control"].startswith("no-cache")
+
+
+def test_a_native_provider_answering_in_the_text_protocol_is_still_understood(settings):
+    class _Hybrid(_ScriptedProvider):
+        supports_tools = True
+
+    turns = [
+        '```tool\n{"name": "write_file", "arguments": {"path": "hybrid.txt", "content": "ok\\n"}}\n```',
+        '```tool\n{"name": "finish", "arguments": {"summary": "wrote hybrid.txt", "tests_run": []}}\n```',
+    ]
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = Agent(_Hybrid(turns), build_registry(), skills, settings)
+    record = asyncio.run(agent.run("write hybrid.txt"))
+    assert record.status == "finished"
+    assert (settings.workspace / "hybrid.txt").read_text() == "ok\n"

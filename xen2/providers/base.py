@@ -11,6 +11,7 @@ class ToolCall:
     name: str
     arguments: dict[str, Any] = field(default_factory=dict)
     raw_arguments: str = ""
+    truncated: bool = False
 
     def as_openai(self) -> dict[str, Any]:
         return {

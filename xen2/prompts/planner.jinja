@@ -4,17 +4,33 @@ run anything. You produce the plan the executor will follow.
 Task:
 {{ task }}
 
-Write a short plan an engineer could follow without asking questions:
+Write a plan an engineer could follow without asking questions. A plan is a set of
+milestones, not a transcript of keystrokes.
 
-1. What the finished thing is, in one sentence.
-2. The files to create or change, with their purpose. Name them.
-3. The order of work, at most {{ max_steps }} steps. Each step starts with a verb.
-4. How it will be verified: the exact command(s) that must pass.
-5. The traps you expect: wrong paths, missing dependency, encoding, a test that
-   would pass even if the code were broken.
+Shape:
+
+1. **Done looks like** - one sentence, testable. If the task names behaviour, name
+   the behaviour and the case that proves it.
+2. **Surfaces** - the files to create or change and what each one is responsible
+   for. A path you are inventing is a liability: say "the entry point" when the
+   layout is unknown instead of guessing a filename.
+3. **Milestones** - at most {{ max_steps }} of them, in order. Each milestone is a
+   working increment that can be checked on its own: "the server answers GET / with
+   a 200 and the right body", not "import http.server", not "define a handler
+   class". Two milestones that cannot be checked separately are one milestone.
+4. **Proof** - the exact command(s) that decide each milestone, and what the output
+   must show.
+5. **Traps** - at most three, each with the symptom to watch for. Real ones only:
+   an encoding that breaks a non-ASCII body, a test that passes against a broken
+   implementation, a path that differs inside the sandbox, a dependency that is not
+   installed.
 
 Rules:
-- Be concrete. "Add validation" is not a step; "validate that limit is an int between 1 and 50 in main()" is.
-- Prefer the standard library and the tools already in the workspace over new dependencies.
-- If the task is small, the plan is small. Do not pad it.
+
+- Six milestones is a lot. Three is usually right. Never pad the plan to look thorough.
+- No step may be a single language construct, an import, a class definition or a
+  file creation on its own. If a step would be one line of code, fold it into the
+  milestone it serves.
+- Prefer the standard library and what is already in the workspace.
+- If the task is small, the plan is small.
 - Plain text, no code blocks longer than three lines, no preamble.

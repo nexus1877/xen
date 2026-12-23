@@ -30,6 +30,12 @@ services:
         value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
       - key: XEN_FALLBACK_MODEL
         value: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+      - key: XEN_FALLBACK_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: XEN_GEMINI_MODEL
+        value: gemini-helium
       - key: XEN_MAX_STEPS
         value: "20"
       - key: XEN_MAX_TOTAL_STEPS

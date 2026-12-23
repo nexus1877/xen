@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from . import __version__
@@ -48,7 +48,7 @@ _runs: dict[str, "RunState"] = {}
 _locks: dict[str, asyncio.Lock] = {}
 _slots = asyncio.Semaphore(max(1, settings.max_concurrent_runs))
 
-MULTI_CAPABLE = {"cloudflare", "stub"}
+MULTI_CAPABLE = {"cloudflare", "gemini", "stub"}
 SESSION_MESSAGES = 12
 
 
@@ -79,6 +79,7 @@ class RunState:
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.started_monotonic = time.monotonic()
         self.events: list[dict] = []
+        self.seq = 0
         self.cancel = asyncio.Event()
         self.subscribers: list[asyncio.Queue] = []
         self.last_event_at = time.monotonic()
@@ -93,6 +94,8 @@ class RunState:
         return round(time.monotonic() - self.started_monotonic, 2)
 
     def publish(self, event: dict) -> None:
+        self.seq += 1
+        event = {**event, "seq": self.seq}
         self.events.append(event)
         self.last_event_at = time.monotonic()
         for queue in list(self.subscribers):
@@ -129,7 +132,9 @@ def _check_token(request: Request) -> None:
 
 
 def _sse(event: dict) -> str:
-    return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+    seq = event.get("seq")
+    head = f"id: {seq}\n" if isinstance(seq, int) else ""
+    return f"{head}data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
 def resolve_mode(requested: str) -> tuple[str, str]:
@@ -137,7 +142,7 @@ def resolve_mode(requested: str) -> tuple[str, str]:
     if want == "multi":
         if settings.resolved_provider() in MULTI_CAPABLE:
             return "multi", ""
-        return "single", "Multi-model needs Workers AI; this run used a single model."
+        return "single", "Multi-model needs a provider with native tool calls; this run used a single model."
     return "single", ""
 
 
@@ -171,8 +176,11 @@ def make_runner(mode: str, should_stop, budget: Budget):
 async def index() -> HTMLResponse:
     page = STATIC / "index.html"
     if not page.exists():
-        return HTMLResponse("<h1>Xen 2.1</h1><p>static/index.html is missing.</p>", status_code=500)
-    return HTMLResponse(page.read_text(encoding="utf-8"))
+        return HTMLResponse("<h1>Xen 2.2</h1><p>static/index.html is missing.</p>", status_code=500)
+    return HTMLResponse(
+        page.read_text(encoding="utf-8"),
+        headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache"},
+    )
 
 
 @app.get("/manifest.webmanifest")
@@ -181,8 +189,16 @@ async def manifest() -> FileResponse:
 
 
 @app.get("/sw.js")
-async def service_worker() -> FileResponse:
-    return FileResponse(STATIC / "sw.js", media_type="application/javascript")
+async def service_worker() -> Response:
+    source = (STATIC / "sw.js").read_text(encoding="utf-8").replace("__XEN_VERSION__", __version__)
+    return Response(
+        source,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Service-Worker-Allowed": "/",
+        },
+    )
 
 
 @app.get("/icon-{size}.png")
@@ -208,6 +224,7 @@ async def health() -> JSONResponse:
             "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "provider": provider.name,
             "model": provider.model,
+            "fallback": settings.resolved_fallback(),
             "mode": "multi" if settings.multi_model() else "single",
             "models": {
                 "planner": settings.model_for("planner"),
@@ -230,6 +247,8 @@ async def config() -> JSONResponse:
     return JSONResponse(
         {
             "provider": settings.resolved_provider(),
+            "fallback_provider": settings.resolved_fallback(),
+            "version": __version__,
             "default_mode": "multi" if settings.multi_model() else "single",
             "multi_available": multi_ok,
             "critic_rounds": settings.critic_rounds,
@@ -252,11 +271,16 @@ async def config() -> JSONResponse:
 
 
 @app.get("/api/provider/check")
-async def provider_check(request: Request, role: str = "executor") -> JSONResponse:
+async def provider_check(request: Request, role: str = "executor", provider: str = "") -> JSONResponse:
     _check_token(request)
-    if settings.resolved_provider() == "stub":
+    wanted = (provider or settings.resolved_provider()).lower()
+    if wanted == "stub":
         return JSONResponse({"ok": True, "provider": "stub", "note": "stub provider: no live model to probe"})
-    probe_provider = build_provider(settings, role=role, retries=False, fallback=False)
+    if not settings.provider_ready(wanted):
+        return JSONResponse(
+            {"ok": False, "provider": wanted, "note": f"{wanted} is not configured: its key or account id is missing"}
+        )
+    probe_provider = build_provider(settings, provider_name=wanted, role=role, retries=False, fallback=False)
     probe = getattr(probe_provider, "probe", None)
     if probe is None:
         return JSONResponse({"ok": False, "provider": probe_provider.name, "note": "no live probe for this provider"})
@@ -432,21 +456,11 @@ def _stream_run(task_text: str, session_id: str, mode: str, product: str, notice
                 queue.put_nowait(event)
             except asyncio.QueueFull:
                 break
-        yield _sse({"type": "start", "run_id": run_id, "mode": mode, "product": product})
+        yield "retry: 2000\n\n"
+        yield _sse({"type": "start", "run_id": run_id, "mode": mode, "product": product, "seq": 0})
         try:
-            while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=max(5, settings.heartbeat_seconds))
-                except asyncio.TimeoutError:
-                    if state.status == "running":
-                        yield _sse({"type": "ping", "elapsed": state.duration()})
-                        continue
-                    break
-                if event is None:
-                    break
-                yield _sse(event)
-                if event.get("type") == "done":
-                    break
+            async for chunk in _drain(state, queue):
+                yield chunk
         finally:
             if queue in state.subscribers:
                 state.subscribers.remove(queue)
@@ -454,8 +468,72 @@ def _stream_run(task_text: str, session_id: str, mode: str, product: str, notice
     return StreamingResponse(
         stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        headers=_sse_headers(),
     )
+
+
+def _sse_headers() -> dict[str, str]:
+    return {
+        "Cache-Control": "no-cache, no-transform",
+        "X-Accel-Buffering": "no",
+        "Connection": "keep-alive",
+    }
+
+
+async def _drain(state: "RunState", queue: asyncio.Queue):
+    interval = max(5, int(settings.heartbeat_seconds))
+    while True:
+        try:
+            event = await asyncio.wait_for(queue.get(), timeout=interval)
+        except asyncio.TimeoutError:
+            if state.status == "running":
+                yield f": keep-alive {int(state.duration())}\n\n"
+                continue
+            break
+        if event is None:
+            break
+        yield _sse(event)
+        if event.get("type") == "done":
+            break
+
+
+@app.get("/api/runs/{run_id}/stream")
+async def resume_stream(run_id: str, request: Request, after: int = 0) -> StreamingResponse:
+    _check_token(request)
+    state = _runs.get(run_id)
+    if state is None:
+        path = RUNS_DIR / f"{run_id}.events.json"
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="no live run or saved transcript with that id")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        tail = [event for event in saved if int(event.get("seq") or 0) > int(after)]
+
+        async def replay():
+            yield "retry: 2000\n\n"
+            for event in tail:
+                yield _sse(event)
+                if event.get("type") == "done":
+                    return
+
+        return StreamingResponse(replay(), media_type="text/event-stream", headers=_sse_headers())
+
+    async def live():
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10000)
+        state.subscribers.append(queue)
+        try:
+            yield "retry: 2000\n\n"
+            for event in list(state.events):
+                if int(event.get("seq") or 0) > int(after):
+                    yield _sse(event)
+                    if event.get("type") == "done":
+                        return
+            async for chunk in _drain(state, queue):
+                yield chunk
+        finally:
+            if queue in state.subscribers:
+                state.subscribers.remove(queue)
+
+    return StreamingResponse(live(), media_type="text/event-stream", headers=_sse_headers())
 
 
 @app.get("/api/products")

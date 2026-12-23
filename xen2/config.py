@@ -65,6 +65,7 @@ class Settings:
     provider_retries: int = 2
     retry_base_delay: float = 0.8
     fallback_model: str = ""
+    fallback_provider: str = ""
 
     max_write_bytes: int = 2_000_000
     web_max_bytes: int = 2_000_000
@@ -82,6 +83,16 @@ class Settings:
     cf_model: str = field(default_factory=lambda: _env("XEN_CF_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"))
     cf_base_url: str = field(default_factory=lambda: _env("XEN_CF_BASE_URL", "https://api.cloudflare.com/client/v4"))
 
+    gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY"))
+    gemini_base_url: str = field(
+        default_factory=lambda: _env("XEN_GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")
+    )
+    gemini_model: str = field(default_factory=lambda: _env("XEN_GEMINI_MODEL", "gemini-helium"))
+    gemini_planner_model: str = field(default_factory=lambda: _env("XEN_GEMINI_PLANNER_MODEL"))
+    gemini_executor_model: str = field(default_factory=lambda: _env("XEN_GEMINI_EXECUTOR_MODEL"))
+    gemini_critic_model: str = field(default_factory=lambda: _env("XEN_GEMINI_CRITIC_MODEL"))
+    gemini_verifier_model: str = field(default_factory=lambda: _env("XEN_GEMINI_VERIFIER_MODEL"))
+
     openai_api_key: str = field(default_factory=lambda: _env("OPENAI_API_KEY"))
     openai_base_url: str = field(default_factory=lambda: _env("OPENAI_BASE_URL", "https://api.openai.com/v1"))
     openai_model: str = field(default_factory=lambda: _env("XEN_OPENAI_MODEL", "gpt-4o-mini"))
@@ -97,17 +108,44 @@ class Settings:
     auth_token: str = field(default_factory=lambda: _env("XEN_APP_TOKEN"))
     cors_origin: str = field(default_factory=lambda: _env("XEN_CORS_ORIGIN", "*"))
 
+    def provider_ready(self, name: str) -> bool:
+        name = (name or "").lower()
+        if name == "cloudflare":
+            return bool(self.cf_account_id and self.cf_api_token)
+        if name == "gemini":
+            return bool(self.gemini_api_key)
+        if name == "openai":
+            return bool(self.openai_api_key)
+        if name == "local":
+            return bool(self.local_model_path and Path(self.local_model_path).exists())
+        if name == "stub":
+            return True
+        return False
+
     def resolved_provider(self) -> str:
         name = (self.provider or "auto").lower()
         if name != "auto":
             return name
         if self.cf_account_id and self.cf_api_token:
             return "cloudflare"
+        if self.gemini_api_key:
+            return "gemini"
         if self.local_model_path and Path(self.local_model_path).exists():
             return "local"
         if self.openai_api_key:
             return "openai"
         return "stub"
+
+    def resolved_fallback(self) -> str:
+        primary = self.resolved_provider()
+        wanted = (self.fallback_provider or "").strip().lower()
+        if wanted and wanted != primary and self.provider_ready(wanted):
+            return wanted
+        if not wanted:
+            for candidate in ("gemini", "openai", "cloudflare"):
+                if candidate != primary and self.provider_ready(candidate):
+                    return candidate
+        return ""
 
     def ensure_dirs(self) -> None:
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -132,10 +170,21 @@ class Settings:
             "browser_backend": self.browser_backend,
             "search_backend": self.search_backend,
             "skills_dir": str(self.skills_dir),
+            "fallback_provider": self.resolved_fallback(),
+            "fallback_model": self.fallback_model,
+            "providers": {
+                "cloudflare": self.provider_ready("cloudflare"),
+                "gemini": self.provider_ready("gemini"),
+                "openai": self.provider_ready("openai"),
+                "local": self.provider_ready("local"),
+            },
         }
 
     def model_for(self, role: str) -> str:
-        name = self.resolved_provider()
+        return self.model_for_provider(self.resolved_provider(), role)
+
+    def model_for_provider(self, name: str, role: str) -> str:
+        name = (name or "").lower()
         if name == "cloudflare":
             return {
                 "planner": self.planner_model,
@@ -143,6 +192,14 @@ class Settings:
                 "critic": self.critic_model,
                 "verifier": self.verifier_model,
             }.get(role, self.executor_model)
+        if name == "gemini":
+            per_role = {
+                "planner": self.gemini_planner_model,
+                "executor": self.gemini_executor_model,
+                "critic": self.gemini_critic_model,
+                "verifier": self.gemini_verifier_model,
+            }
+            return per_role.get(role) or self.gemini_model
         if name == "openai":
             return self.openai_model
         if name == "local":
@@ -150,12 +207,14 @@ class Settings:
         return "stub-policy-v1"
 
     def multi_model(self) -> bool:
-        return self.mode == "multi" and self.resolved_provider() in {"cloudflare", "stub"}
+        return self.mode == "multi" and self.resolved_provider() in {"cloudflare", "gemini", "stub"}
 
     def model_name(self) -> str:
         name = self.resolved_provider()
         if name == "cloudflare":
             return self.cf_model
+        if name == "gemini":
+            return self.gemini_model
         if name == "openai":
             return self.openai_model
         if name == "local":
@@ -192,6 +251,7 @@ def load_settings(**overrides) -> Settings:
         provider_retries=_int("XEN_PROVIDER_RETRIES", 2),
         retry_base_delay=_float("XEN_RETRY_BASE_DELAY", 0.8),
         fallback_model=_env("XEN_FALLBACK_MODEL"),
+        fallback_provider=_env("XEN_FALLBACK_PROVIDER"),
         max_write_bytes=_int("XEN_MAX_WRITE_BYTES", 2_000_000),
         web_max_bytes=_int("XEN_WEB_MAX_BYTES", 2_000_000),
         web_timeout=_int("XEN_WEB_TIMEOUT", 30),
