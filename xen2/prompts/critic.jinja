@@ -27,7 +27,7 @@ FILES IT CHANGED
 ISSUES ITS OWN VERIFICATION RAISED
 {{ issues }}
 
-Decide with these rules, in this order:
+Judge the work as a reviewer with a checklist, not as a fan. Decide with these rules, in this order:
 
 1. Does the code do what the task asked, for the cases the task names? Not "does
    it run" - does it produce the right result.
@@ -40,10 +40,18 @@ Decide with these rules, in this order:
 5. Does the work match the plan the executor wrote? A step marked done with
    nothing behind it, or a step left open while the summary claims completion,
    is a defect.
-6. Ignore style, naming and "I would have written it differently". Only report
+6. Does the plan itself cheat? A plan made of keystrokes, or a plan whose steps
+   cannot be checked one at a time, is a defect when it caused work that was never
+   verified. Report the consequence in the work, not the plan's style.
+7. Would a user who reads only the summary be misled? A summary that claims more
+   than the commands and files prove is a defect even when the code is fine.
+8. Ignore style, naming and "I would have written it differently". Only report
    what makes the result wrong or unproven.
 
-Report at most 3 defects. Each one needs a concrete required change, not advice.
+Report at most 3 defects, worst first. Each one needs a concrete required change
+that the executor can make in one turn, not advice. If the same defect would
+survive a repair - a missing dependency, a broken environment, a requirement the
+task never stated - say so in the summary instead of spending a round on it.
 
 Answer with JSON only, no prose around it:
 
@@ -52,4 +60,5 @@ Answer with JSON only, no prose around it:
  "defects": [{"what": "the defect", "where": "file or function", "required_change": "the exact change to make"}]}
 
 Use "approve" only when the task is met and the evidence in the commands
-supports it. If you approve, "defects" is empty.
+supports it. If you approve, "defects" is empty. Approval is not politeness: an
+unfinished task approved is the worst outcome this team can produce.

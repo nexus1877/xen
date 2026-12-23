@@ -4,6 +4,7 @@ import difflib
 import re
 from pathlib import Path
 
+from ..protocol import strip_control_tokens
 from .base import BOOL, INT, STR, Tool, ToolContext, ToolError, ToolResult, schema
 
 SKIP_DIRS = {".git", ".xen", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
@@ -80,22 +81,102 @@ def _nearest_hint(text: str, needle: str) -> str:
     return ""
 
 
-def _locate(text: str, old_text: str) -> tuple[int, int]:
+def _offsets(lines: list[str]) -> list[int]:
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    return starts
+
+
+def _normalise_line(line: str) -> str:
+    return re.sub(r"[ \t]+", " ", line).strip()
+
+
+def _locate_exact(text: str, old_text: str) -> tuple[int, int] | None:
     index = text.find(old_text)
-    if index >= 0:
-        return index, len(old_text)
+    if index < 0:
+        return None
+    return index, len(old_text)
+
+
+def _locate_squashed(text: str, old_text: str) -> tuple[int, int] | None:
     target = _squash(old_text)
     if not target:
-        raise ToolError("old_text is empty")
+        return None
     lines = text.splitlines(keepends=True)
-    for size in range(1, min(len(lines), old_text.count("\n") + 3) + 1):
+    starts = _offsets(lines)
+    wanted = old_text.count("\n") + 1
+    for size in range(1, min(len(lines), wanted + 2) + 1):
         for start in range(0, len(lines) - size + 1):
             window = "".join(lines[start : start + size])
             if _squash(window) == target:
-                offset = sum(len(line) for line in lines[:start])
-                return offset, len(window)
+                return starts[start], len(window)
+    return None
+
+
+def _locate_similar(text: str, old_text: str, floor: float = 0.86) -> tuple[int, int, float] | None:
+    old_lines = [line for line in old_text.splitlines() if line.strip()]
+    if not old_lines:
+        return None
+    lines = text.splitlines(keepends=True)
+    starts = _offsets(lines)
+    wanted = [line for line in old_text.splitlines()]
+    target_lines = {_normalise_line(line) for line in wanted if line.strip()}
+    span = max(1, len(wanted))
+    best: tuple[int, int, float] | None = None
+    for size in {span, span + 1, max(1, span - 1)}:
+        if size > len(lines):
+            continue
+        for start in range(0, len(lines) - size + 1):
+            window = lines[start : start + size]
+            window_lines = [_normalise_line(line) for line in window]
+            if not any(window_lines):
+                continue
+            if not target_lines & set(window_lines):
+                continue
+            candidate = "\n".join(window_lines).strip()
+            target = "\n".join(_normalise_line(line) for line in wanted).strip()
+            ratio = difflib.SequenceMatcher(None, candidate, target).ratio()
+            if best is None or ratio > best[2]:
+                best = (starts[start], sum(len(line) for line in window), ratio)
+    if best is not None and best[2] >= floor:
+        return best
+    return None
+
+
+def _region(text: str, start: int, length: int, pad: int = 2) -> str:
+    lines = text.splitlines()
+    offsets = _offsets([line + "\n" for line in lines])
+    first = 0
+    for index, offset in enumerate(offsets):
+        if offset <= start:
+            first = index
+    last = first
+    for index, offset in enumerate(offsets):
+        if offset < start + length:
+            last = index
+    low = max(0, first - pad)
+    high = min(len(lines), last + pad + 1)
+    return "\n".join(f"{number:>5}  {lines[number - 1]}" for number in range(low + 1, high + 1))
+
+
+def _locate(text: str, old_text: str) -> tuple[int, int, str]:
+    exact = _locate_exact(text, old_text)
+    if exact is not None:
+        return exact[0], exact[1], "exact"
+    squashed = _locate_squashed(text, old_text)
+    if squashed is not None:
+        return squashed[0], squashed[1], "whitespace"
+    similar = _locate_similar(text, old_text)
+    if similar is not None:
+        raise ToolError(
+            "old_text is not in the file, but it is close to the block below. Nothing was changed. "
+            "Call edit_file again with old_text copied from this block, exactly as it reads here:\n"
+            + _region(text, similar[0], similar[1])
+        )
     raise ToolError(
-        "old_text not found in file. Read the file again and copy the exact text, including indentation."
+        "old_text is not in the file. Nothing was changed. Read the file again and copy the exact text, "
+        "including indentation."
         + _nearest_hint(text, old_text)
     )
 
@@ -103,20 +184,40 @@ def _locate(text: str, old_text: str) -> tuple[int, int]:
 async def edit_file(ctx: ToolContext, path: str, old_text: str, new_text: str, replace_all: bool = False) -> ToolResult:
     target = ctx.resolve(path)
     text = _read_text(target)
+    old_text = strip_control_tokens(old_text or "")
+    new_text = strip_control_tokens(new_text or "")
+    if not old_text.strip():
+        raise ToolError("old_text is empty: pass the exact existing text you want replaced")
+    if old_text == new_text:
+        raise ToolError("old_text and new_text are identical, so nothing would change")
     occurrences = text.count(old_text) if old_text else 0
     if occurrences > 1 and not replace_all:
         raise ToolError(f"old_text appears {occurrences} times; pass replace_all=true or include more context")
-    start, length = _locate(text, old_text)
+    try:
+        start, length, how = _locate(text, old_text)
+    except ToolError:
+        if new_text.strip() and new_text in text:
+            return ToolResult(
+                ok=True,
+                output=f"{ctx.rel(target)} already contains new_text; nothing to change",
+                meta={"path": ctx.rel(target), "match": "already-applied"},
+            )
+        raise
     ctx.run.snapshot(ctx.rel(target), text)
-    if replace_all:
-        updated = text.replace(old_text, new_text) if occurrences else text
+    if replace_all and occurrences:
+        updated = text.replace(old_text, new_text)
         count = occurrences
     else:
         updated = text[:start] + new_text + text[start + length :]
         count = 1
     target.write_text(updated, encoding="utf-8")
     ctx.run.record_file(ctx.rel(target), updated)
-    return ToolResult(ok=True, output=f"edited {ctx.rel(target)} ({count} replacement(s))")
+    note = "" if how == "exact" else f" (matched by {how})"
+    return ToolResult(
+        ok=True,
+        output=f"edited {ctx.rel(target)} ({count} replacement(s)){note}",
+        meta={"path": ctx.rel(target), "match": how},
+    )
 
 
 def _apply_hunks(original: list[str], patch: str) -> list[str]:
