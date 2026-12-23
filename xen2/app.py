@@ -271,11 +271,16 @@ async def config() -> JSONResponse:
 
 
 @app.get("/api/provider/check")
-async def provider_check(request: Request, role: str = "executor") -> JSONResponse:
+async def provider_check(request: Request, role: str = "executor", provider: str = "") -> JSONResponse:
     _check_token(request)
-    if settings.resolved_provider() == "stub":
+    wanted = (provider or settings.resolved_provider()).lower()
+    if wanted == "stub":
         return JSONResponse({"ok": True, "provider": "stub", "note": "stub provider: no live model to probe"})
-    probe_provider = build_provider(settings, role=role, retries=False, fallback=False)
+    if not settings.provider_ready(wanted):
+        return JSONResponse(
+            {"ok": False, "provider": wanted, "note": f"{wanted} is not configured: its key or account id is missing"}
+        )
+    probe_provider = build_provider(settings, provider_name=wanted, role=role, retries=False, fallback=False)
     probe = getattr(probe_provider, "probe", None)
     if probe is None:
         return JSONResponse({"ok": False, "provider": probe_provider.name, "note": "no live probe for this provider"})
