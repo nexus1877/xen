@@ -13,17 +13,29 @@ QUOTA_MARKERS = (
     "billing",
     "credit",
     "exceeded your",
+    "resource_exhausted",
+    "resource exhausted",
 )
 AUTH_MARKERS = (
     "401",
     "403",
     "unauthorized",
     "invalid api key",
+    "api key not valid",
     "invalid token",
     "authentication",
     "missing cloudflare",
+    "missing gemini",
     "no api key",
     "permission",
+)
+MODEL_MARKERS = (
+    "model not found",
+    "no such model",
+    "unknown model",
+    "does not exist",
+    "not supported for",
+    "not found for",
 )
 TRANSIENT_MARKERS = (
     "429",
@@ -45,7 +57,11 @@ TRANSIENT_MARKERS = (
     "network",
     "incomplete chunk",
     "stream closed",
+    "stream ended",
+    "incomplete",
 )
+
+FALLBACK_CLASSES = {"quota", "transient", "auth", "model", "other"}
 
 
 def classify(error: str) -> str:
@@ -54,13 +70,26 @@ def classify(error: str) -> str:
         return "quota"
     if any(marker in text for marker in AUTH_MARKERS):
         return "auth"
+    if any(marker in text for marker in MODEL_MARKERS):
+        return "model"
     if any(marker in text for marker in TRANSIENT_MARKERS):
         return "transient"
     return "other"
 
 
 def retryable(error: str) -> bool:
-    return classify(error) == "transient"
+    return classify(error) in {"transient", "quota"}
+
+
+def used_fallback(provider: Provider) -> bool:
+    seen = 0
+    current: Any = provider
+    while current is not None and seen < 8:
+        if isinstance(current, FallbackProvider) and current.used_fallback:
+            return True
+        current = getattr(current, "inner", None) or getattr(current, "primary", None)
+        seen += 1
+    return False
 
 
 class RetryingProvider(Provider):
@@ -108,19 +137,16 @@ class RetryingProvider(Provider):
             async for event in self.inner.stream(
                 messages, tools, temperature=temperature, max_tokens=max_tokens
             ):
-                if event.kind == "error" and not emitted:
+                if event.kind == "error":
                     failed = event.error
                     break
                 if event.kind in {"text", "tool_call"}:
                     emitted = True
-                if event.kind == "error" and emitted:
-                    failed = event.error
-                    break
                 yield event
             if failed is None:
                 return
             last_error = failed
-            if not retryable(failed) or attempt >= self.attempts:
+            if emitted or not retryable(failed) or attempt >= self.attempts:
                 yield StreamEvent.fail(failed)
                 return
             if self.should_stop and self.should_stop():
@@ -171,17 +197,29 @@ class FallbackProvider(Provider):
             if event.kind in {"text", "tool_call"}:
                 emitted = True
             yield event
-        if not failed:
+        if not failed and emitted:
             return
-        if emitted or classify(failed) not in {"quota", "transient"}:
-            yield StreamEvent.fail(failed)
+        reason = failed or f"{self.primary.model} returned nothing"
+        if emitted or classify(reason) not in FALLBACK_CLASSES:
+            if failed:
+                yield StreamEvent.fail(failed)
             return
-        yield StreamEvent(
-            kind="notice",
-            text=f"{self.primary.model} failed ({failed[:120]}); retrying on {self.secondary.model}",
-        )
+        if not self.secondary.supports_tools and tools:
+            yield StreamEvent(
+                kind="notice",
+                text=(
+                    f"{self.primary.model} failed ({reason[:120]}); "
+                    f"{self.secondary.model} has no native tool calls, so this turn continues in text mode"
+                ),
+            )
+        else:
+            yield StreamEvent(
+                kind="notice",
+                text=f"{self.primary.model} failed ({reason[:120]}); continuing on {self.secondary.model}",
+            )
         self.used_fallback = True
         self.model = self.secondary.model
+        self.supports_tools = self.secondary.supports_tools
         async for event in self.secondary.stream(
             messages, tools, temperature=temperature, max_tokens=max_tokens
         ):

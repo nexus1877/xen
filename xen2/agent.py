@@ -9,7 +9,16 @@ from .budget import Budget
 from .config import Settings
 from .context import ContextWindow, ledger_block
 from .prompt import render_system_prompt
+from .protocol import (
+    arguments_problem,
+    call_signature,
+    clean_arguments,
+    looks_like_refusal,
+    parse_arguments,
+    strip_control_tokens,
+)
 from .providers.base import Message, Provider, ToolCall
+from .providers.retry import used_fallback
 from .runrecord import RunRecord
 from .skills import SkillRegistry
 from .tools import ToolContext, ToolRegistry, ToolResult
@@ -32,6 +41,22 @@ REPAIR_NUDGE = (
 STEP_BUDGET_NUDGE = (
     "You have used {used} of {total} turns for this run. Stop exploring: finish the work you have, "
     "verify it, and call `finish` with an honest summary."
+)
+
+CUT_CALL_NUDGE = (
+    "Your last call was cut off before its JSON closed, so it did not run. Nothing was half-written. "
+    "Send it again smaller: fewer arguments, shorter content, and split a large file into a first write "
+    "plus follow-up edits."
+)
+
+REFUSAL_NUDGE = (
+    "You have the tools to do this yourself. Do not hand the task back: take the next concrete action "
+    "with a tool, and only call `finish` when the work is done or genuinely impossible."
+)
+
+REPEAT_NOTE = (
+    "note: this exact call with these exact arguments has now run {count} times in this run. "
+    "If the result has not changed, the approach is wrong: change something before running it again."
 )
 
 
@@ -66,7 +91,9 @@ def _json_object(text: str, start: int) -> tuple[dict | None, int]:
 
 
 def _call_from_payload(payload: dict, index: int, prefix: str) -> ToolCall | None:
-    name = str(payload.get("name") or payload.get("tool") or payload.get("function") or "").strip()
+    name = strip_control_tokens(
+        str(payload.get("name") or payload.get("tool") or payload.get("function") or "")
+    ).strip()
     if not name:
         return None
     arguments = payload.get("arguments")
@@ -75,12 +102,18 @@ def _call_from_payload(payload: dict, index: int, prefix: str) -> ToolCall | Non
     if arguments is None:
         arguments = payload.get("parameters")
     if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        except json.JSONDecodeError:
-            arguments = {"__raw__": arguments}
+        arguments, problem = parse_arguments(arguments)
+        if problem:
+            return ToolCall(
+                id=f"{prefix}_{index}",
+                name=name,
+                arguments={"__raw__": strip_control_tokens(arguments.get("__raw__") or "")},
+                raw_arguments=strip_control_tokens(str(arguments)),
+                truncated=True,
+            )
     if not isinstance(arguments, dict):
         arguments = {"value": arguments} if arguments is not None else {}
+    arguments = clean_arguments(arguments)
     return ToolCall(
         id=f"{prefix}_{index}",
         name=name,
@@ -89,21 +122,40 @@ def _call_from_payload(payload: dict, index: int, prefix: str) -> ToolCall | Non
     )
 
 
-def parse_text_tool_calls(text: str) -> list[ToolCall]:
+def _cut_call(raw: str, index: int, prefix: str) -> ToolCall:
+    match = re.search(r'"name"\s*:\s*"([^"]{1,60})"', raw)
+    name = strip_control_tokens(match.group(1)) if match else "unknown"
+    return ToolCall(
+        id=f"{prefix}_{index}",
+        name=name,
+        arguments={"__raw__": strip_control_tokens(raw)},
+        raw_arguments=strip_control_tokens(raw),
+        truncated=True,
+    )
+
+
+def parse_fenced_tool_calls(text: str) -> list[ToolCall]:
+    return parse_text_tool_calls(text, bare=False)
+
+
+def parse_text_tool_calls(text: str, bare: bool = True) -> list[ToolCall]:
     calls: list[ToolCall] = []
-    body = text or ""
+    body = strip_control_tokens(text or "")
     for block in TOOL_FENCE_RE.finditer(body):
-        start = block.group(0).find("{")
+        chunk = block.group(0)
+        start = chunk.find("{")
         if start < 0:
             continue
-        payload, _ = _json_object(block.group(0), start)
+        payload, _ = _json_object(chunk, start)
         if not payload:
+            if "name" in chunk:
+                calls.append(_cut_call(chunk, len(calls), "text"))
             continue
         call = _call_from_payload(payload, len(calls), "text")
         if call:
             calls.append(call)
-    if calls:
-        return calls
+    if calls or not bare:
+        return dedupe_calls(calls)
     index = 0
     cursor = 0
     while True:
@@ -122,7 +174,19 @@ def parse_text_tool_calls(text: str) -> list[ToolCall]:
         if call:
             calls.append(call)
             index += 1
-    return calls
+    return dedupe_calls(calls)
+
+
+def dedupe_calls(calls: list[ToolCall]) -> list[ToolCall]:
+    seen: set[str] = set()
+    unique: list[ToolCall] = []
+    for call in calls:
+        signature = call_signature(call.name, call.arguments)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        unique.append(call)
+    return unique
 
 
 async def _noop(_: dict) -> None:
@@ -152,6 +216,7 @@ class Agent:
         self.should_stop = should_stop
         self.prompt_fn = prompt_fn
         self.last_notes: dict = {}
+        self._repeats: dict[str, int] = {}
         self.context = ContextWindow(
             max_tokens=settings.context_tokens,
             keep_recent=settings.context_keep_recent,
@@ -229,6 +294,8 @@ class Agent:
         ledger: list[str] = []
         steps = max_steps if max_steps is not None else self.settings.max_steps
         limit = max(1, int(steps))
+        token_cap = max(256, int(self.settings.max_tokens))
+        self._repeats = {}
 
         for step in range(1, limit + 1):
             if self.stopping():
@@ -259,7 +326,7 @@ class Agent:
                     conversation,
                     self.registry.specs(),
                     temperature=self.settings.temperature,
-                    max_tokens=self.settings.max_tokens,
+                    max_tokens=token_cap,
                 ):
                     if event.kind == "text":
                         text_parts.append(event.text)
@@ -280,12 +347,26 @@ class Agent:
                 record.add_usage(usage, role=self.role)
                 self.budget.spend_tokens(usage, self.role)
 
-            text = "".join(part if isinstance(part, str) else str(part) for part in text_parts)
+            text = strip_control_tokens(
+                "".join(part if isinstance(part, str) else str(part) for part in text_parts)
+            )
             if not self.provider.supports_tools:
                 calls.extend(parse_text_tool_calls(text))
                 text = TOOL_FENCE_RE.sub("", text).strip()
                 if text:
                     await emit({"type": "text", "delta": text})
+            elif not calls:
+                fenced = parse_fenced_tool_calls(text)
+                if fenced:
+                    calls.extend(fenced)
+                    text = TOOL_FENCE_RE.sub("", text).strip()
+            calls = dedupe_calls(calls)
+            cut_calls = [call for call in calls if call.truncated]
+            if cut_calls:
+                token_cap = min(4096, int(token_cap * 1.5) + 200)
+                notice = f"a tool call was cut off; the next turn allows {token_cap} output tokens"
+                record.notes.append(notice)
+                await emit({"type": "notice", "text": notice})
 
             if error:
                 record.add_step("error", detail=error, ok=False)
@@ -304,10 +385,16 @@ class Agent:
                     record.open_issues.append("the model stopped calling tools before the task was finished")
                     break
                 record.nudges += 1
-                conversation.append(Message("user", CONTINUE_NUDGE))
+                nudge = REFUSAL_NUDGE if looks_like_refusal(text) else CONTINUE_NUDGE
+                if looks_like_refusal(text):
+                    record.notes.append("the model tried to hand the task back instead of working")
+                conversation.append(Message("user", nudge))
                 continue
 
             await self._run_calls(calls, ctx, conversation, emit, record)
+
+            if cut_calls and all(call.truncated for call in calls):
+                conversation.append(Message("user", CUT_CALL_NUDGE))
 
             if ctx.scratch.get("finished"):
                 break
@@ -322,6 +409,10 @@ class Agent:
         else:
             record.open_issues.append(f"step budget of {limit} model turns ran out before the task was finished")
 
+        if used_fallback(self.provider):
+            record.degraded = True
+            if "the run continued on the fallback provider" not in record.notes:
+                record.notes.append("the run continued on the fallback provider")
         self.last_messages = conversation
         self.last_notes = dict(ctx.notes)
         record.final_text = last_text
@@ -336,6 +427,26 @@ class Agent:
             await emit({"type": "done", "run_id": record.id, "status": record.status})
         return record
 
+    def _call_problem(self, call: ToolCall) -> str:
+        if call.truncated:
+            return (
+                f"the `{call.name}` call arrived cut off, so it was not run. Nothing was half-applied. "
+                "Send it again with shorter content, or split it into several smaller calls."
+            )
+        tool = self.registry.get(call.name)
+        if tool is None:
+            return ""
+        required = list((tool.parameters or {}).get("required") or [])
+        return arguments_problem(call.name, call.arguments, required)
+
+    async def _reject(self, call: ToolCall, problem: str, conversation: list[Message], emit: Emit, record: RunRecord) -> None:
+        await emit({"type": "tool_start", "name": call.name, "args": call.arguments})
+        await emit(
+            {"type": "tool_result", "name": call.name, "ok": False, "output": problem, "meta": {"invalid": True}}
+        )
+        record.add_step("error", name=call.name, detail=problem, ok=False)
+        conversation.append(Message("tool", f"failed\n{problem}", tool_call_id=call.id, name=call.name))
+
     async def _run_calls(
         self,
         calls: list[ToolCall],
@@ -344,12 +455,30 @@ class Agent:
         emit: Emit,
         record: RunRecord,
     ) -> None:
+        repeats = self._repeats
+        blocked: dict[str, str] = {}
+        for call in calls:
+            problem = self._call_problem(call)
+            if problem:
+                blocked[call.id] = problem
+                continue
+            call.arguments = clean_arguments(call.arguments)
+            signature = call_signature(call.name, call.arguments)
+            repeats[signature] = repeats.get(signature, 0) + 1
         index = 0
         while index < len(calls):
             call = calls[index]
+            if call.id in blocked:
+                await self._reject(call, blocked[call.id], conversation, emit, record)
+                index += 1
+                continue
             if self.registry.readonly(call.name):
                 batch: list[ToolCall] = []
-                while index < len(calls) and self.registry.readonly(calls[index].name):
+                while (
+                    index < len(calls)
+                    and calls[index].id not in blocked
+                    and self.registry.readonly(calls[index].name)
+                ):
                     batch.append(calls[index])
                     index += 1
                 await self._run_batch(batch, ctx, conversation, emit, record)
@@ -395,6 +524,9 @@ class Agent:
             )
             if result.meta.get("todos"):
                 await emit({"type": "todos", "items": result.meta["todos"]})
+            count = self._repeats.get(call_signature(call.name, call.arguments), 0)
+            if count >= 3:
+                rendered = rendered + "\n" + REPEAT_NOTE.format(count=count)
             conversation.append(Message("tool", rendered, tool_call_id=call.id, name=call.name))
             exit_code = result.meta.get("exit_code")
             failed_command = exit_code not in (None, 0)

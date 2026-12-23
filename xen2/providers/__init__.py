@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..config import Settings
 from .base import Message, Provider, StreamEvent, ToolCall
 from .cloudflare import CloudflareProvider
+from .gemini import GeminiProvider
 from .local_gguf import LocalGGUFProvider
 from .openai_compat import OpenAICompatProvider
 from .retry import FallbackProvider, RetryingProvider, classify, retryable
@@ -14,6 +15,7 @@ __all__ = [
     "StreamEvent",
     "ToolCall",
     "CloudflareProvider",
+    "GeminiProvider",
     "LocalGGUFProvider",
     "OpenAICompatProvider",
     "StubProvider",
@@ -26,12 +28,19 @@ __all__ = [
 
 
 def _raw_provider(settings: Settings, name: str, role: str, model: str = "") -> Provider:
+    chosen = model or settings.model_for_provider(name, role)
     if name == "cloudflare":
         return CloudflareProvider(
             account_id=settings.cf_account_id,
             api_token=settings.cf_api_token,
-            model=model or settings.model_for(role),
+            model=chosen,
             base_url=settings.cf_base_url,
+        )
+    if name == "gemini":
+        return GeminiProvider(
+            api_key=settings.gemini_api_key,
+            base_url=settings.gemini_base_url,
+            model=chosen,
         )
     if name == "openai":
         return OpenAICompatProvider(
@@ -62,9 +71,8 @@ def build_provider(
 ) -> Provider:
     name = (provider_name or settings.resolved_provider()).lower()
     provider = _raw_provider(settings, name, role)
-    if fallback and settings.fallback_model and name in {"cloudflare", "openai"}:
-        secondary = _raw_provider(settings, name, role, model=settings.fallback_model)
-        provider = FallbackProvider(provider, secondary)
+    if fallback:
+        provider = _with_fallback(settings, provider, name, role)
     if retries and settings.provider_retries > 0:
         provider = RetryingProvider(
             provider,
@@ -73,3 +81,15 @@ def build_provider(
             should_stop=should_stop,
         )
     return provider
+
+
+def _with_fallback(settings: Settings, provider: Provider, name: str, role: str) -> Provider:
+    secondary: Provider | None = None
+    other = (settings.fallback_provider or "").strip().lower()
+    if other and other != name and settings.provider_ready(other):
+        secondary = _raw_provider(settings, other, role)
+    if secondary is None and settings.fallback_model and name in {"cloudflare", "openai", "gemini"}:
+        secondary = _raw_provider(settings, name, role, model=settings.fallback_model)
+    if secondary is None:
+        return provider
+    return FallbackProvider(provider, secondary)
