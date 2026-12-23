@@ -17,7 +17,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# The sandbox runs as an unprivileged user that owns only its own workspace.
 RUN useradd --create-home --shell /bin/bash xen \
     && mkdir -p /workspace /data \
     && chown -R xen:xen /workspace /data /app

@@ -1,19 +1,3 @@
-"""Scripted providers.
-
-They exist so the whole harness can be exercised with no key, no account and no
-model: the loop, skill loading, the real tools, the self-repair cycle, the
-planner/executor/critic team and the run report all run for real. Only the
-models' words are canned.
-
-Two scripts live here:
-
-* ``DemoPolicy`` - single-model: build a search CLI, hit a real KeyError, fix it,
-  test it.
-* ``PlannerPolicy`` / ``ExecutorPolicy`` / ``CriticPolicy`` - the multi-model
-  demo: the executor ships something that runs but is not ranked, the critic
-  names exactly that, the executor repairs it, the critic approves.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,9 +16,8 @@ DATA_CSV = """id,url,title,text
 5,https://example.com/git-1,Git undo guide,git reset revert commit
 """
 
-# -- single-model demo -----------------------------------------------------
-SEARCH_PY_V1 = '''"""Tiny search over scraped pages. Usage: python3 search.py --query roblox"""
-import argparse
+
+SEARCH_PY_V1 = '''import argparse
 import csv
 import sys
 
@@ -76,8 +59,7 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-SEARCH_TEST_SIMPLE = '''"""Self-check for search.py."""
-import search
+SEARCH_TEST_SIMPLE = '''import search
 
 rows = search.load()
 assert rows, "no rows loaded"
@@ -93,9 +75,8 @@ assert empty == [], "unexpected matches for nonsense query"
 print(f"ok: {len(rows)} rows, {len(hits)} hits, top={hits[0][1]['title']}")
 '''
 
-# -- multi-model demo ------------------------------------------------------
-SEARCH_PY_UNRANKED = '''"""Tiny search over scraped pages. Usage: python3 search.py --query roblox"""
-import argparse
+
+SEARCH_PY_UNRANKED = '''import argparse
 import csv
 import sys
 
@@ -136,8 +117,7 @@ if __name__ == "__main__":
     sys.exit(main())
 '''
 
-SEARCH_TEST_WEAK = '''"""Self-check for search.py."""
-import search
+SEARCH_TEST_WEAK = '''import search
 
 rows = search.load()
 assert rows, "no rows loaded"
@@ -147,8 +127,7 @@ assert hits, "expected at least one hit"
 print(f"ok: {len(rows)} rows, {len(hits)} hits")
 '''
 
-SEARCH_TEST_STRONG = '''"""Self-check for search.py."""
-import search
+SEARCH_TEST_STRONG = '''import search
 
 rows = search.load()
 assert rows, "no rows loaded"
@@ -188,39 +167,45 @@ def _last_tool_text(messages: list[Message]) -> str:
     return ""
 
 
-def _tools_after_last_task(messages: list[Message]) -> int:
-    """How many tool results have come back since the current task message."""
+def _turns_after_last_task(messages: list[Message]) -> int:
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.role == "user" and message.content.strip().startswith(("Task:", "Repair:")):
-            return sum(1 for later in messages[index:] if later.role == "tool")
-    return sum(1 for m in messages if m.role == "tool")
+            return sum(1 for later in messages[index:] if later.role == "assistant")
+    return sum(1 for message in messages if message.role == "assistant")
 
 
-# -- single-model policy ---------------------------------------------------
+PLAN_STEPS = [
+    "write the sample corpus",
+    "write the search CLI",
+    "run it and fix what breaks",
+    "add a test and run it",
+]
+
+
 class DemoPolicy:
-    """State machine driven by how many tool results have come back."""
-
     def __call__(self, messages: list[Message]) -> list[dict[str, Any]]:
-        step = sum(1 for m in messages if m.role == "tool")
-        if step == 0:
+        turn = _turns_after_last_task(messages)
+        if turn == 0:
             task = _last_user_text(messages)
             return [
-                {"text": f"Task seen: {task[:140]}\n\nPlan: (1) load the Python and debugging skills, "
-                         "(2) write the data and the search CLI, (3) run it, (4) fix whatever breaks, "
-                         "(5) add a test and run it, (6) report."},
+                {"text": f"Task seen: {task[:140]}\n\nPlan: load the Python and debugging skills, write the "
+                         "corpus and the CLI, run it, fix whatever breaks, add a test, report."},
+                {"tool": "todo", "args": {"items": PLAN_STEPS}},
                 {"tool": "load_skill", "args": {"names": ["python", "debugging"]}},
             ]
-        if step == 1:
+        if turn == 1:
             return [{"text": "Writing the sample corpus first so the CLI has something real to search."},
-                    {"tool": "write_file", "args": {"path": "data.csv", "content": DATA_CSV}}]
-        if step == 2:
+                    {"tool": "write_file", "args": {"path": "data.csv", "content": DATA_CSV}},
+                    {"tool": "todo_update", "args": {"id": "t1", "status": "done"}}]
+        if turn == 2:
             return [{"text": "Now the CLI itself."},
-                    {"tool": "write_file", "args": {"path": "search.py", "content": SEARCH_PY_V1}}]
-        if step == 3:
+                    {"tool": "write_file", "args": {"path": "search.py", "content": SEARCH_PY_V1}},
+                    {"tool": "todo_update", "args": {"id": "t2", "status": "done"}}]
+        if turn == 3:
             return [{"text": "Running it to see whether it actually works."},
                     {"tool": "run_shell", "args": {"command": "python3 search.py --query 'roblox script'"}}]
-        if step == 4:
+        if turn == 4:
             last = _last_tool_text(messages)
             if "Traceback" in last or "KeyError" in last:
                 return [
@@ -230,15 +215,17 @@ class DemoPolicy:
                                                    "new_text": 'row["title"]'}},
                 ]
             return [{"tool": "finish", "args": {"summary": "search.py already ran clean", "tests_run": []}}]
-        if step == 5:
+        if turn == 5:
             return [{"text": "Re-running the same command to confirm the fix."},
-                    {"tool": "run_shell", "args": {"command": "python3 search.py --query 'roblox script'"}}]
-        if step == 6:
+                    {"tool": "run_shell", "args": {"command": "python3 search.py --query 'roblox script'"}},
+                    {"tool": "todo_update", "args": {"id": "t3", "status": "done", "note": "fixed the CSV key"}}]
+        if turn == 6:
             return [{"text": "It works. Adding a test so the next change is checked, not guessed."},
                     {"tool": "write_file", "args": {"path": "test_search.py", "content": SEARCH_TEST_SIMPLE}}]
-        if step == 7:
-            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}}]
-        if step == 8:
+        if turn == 7:
+            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}},
+                    {"tool": "todo_update", "args": {"id": "t4", "status": "done"}}]
+        if turn == 8:
             last = _last_tool_text(messages)
             ok = "exit_code: 0" in last or "ok:" in last
             return [{"tool": "finish", "args": {
@@ -251,15 +238,12 @@ class DemoPolicy:
         return [{"text": "Nothing left to do.", "tool": "finish", "args": {"summary": "done", "tests_run": []}}]
 
 
-# -- multi-model policies --------------------------------------------------
 class PlannerPolicy:
     def __call__(self, messages: list[Message]) -> list[dict[str, Any]]:
         return [{"text": PLAN_TEXT}]
 
 
 class CriticPolicy:
-    """Round 1 names the missing ranking, round 2 approves."""
-
     def __init__(self) -> None:
         self.calls = 0
 
@@ -291,9 +275,23 @@ class CriticPolicy:
         return [{"text": json.dumps(verdict, ensure_ascii=False)}]
 
 
-class ExecutorPolicy:
-    """Attempt, then repair, chosen by the task prefix the team writes."""
+class VerifierPolicy:
+    def __call__(self, messages: list[Message]) -> list[dict[str, Any]]:
+        verdict = {
+            "verdict": "approve",
+            "summary": "Every claim in the summary is backed by a command with exit code 0.",
+            "claims": [
+                {
+                    "claim": "the test passes",
+                    "status": "verified",
+                    "evidence": "python3 test_search.py exited 0",
+                }
+            ],
+        }
+        return [{"text": json.dumps(verdict, ensure_ascii=False)}]
 
+
+class ExecutorPolicy:
     def __call__(self, messages: list[Message]) -> list[dict[str, Any]]:
         task = _last_user_text(messages)
         if task.startswith("Repair:"):
@@ -303,48 +301,54 @@ class ExecutorPolicy:
         return DemoPolicy()(messages)
 
     def _attempt(self, messages: list[Message]) -> list[dict[str, Any]]:
-        step = _tools_after_last_task(messages)
-        if step == 0:
+        turn = _turns_after_last_task(messages)
+        if turn == 0:
             return [
                 {"text": "Plan is clear. Loading the Python skill, then writing the corpus and the CLI."},
+                {"tool": "todo", "args": {"items": PLAN_STEPS}},
                 {"tool": "load_skill", "args": {"names": ["python", "debugging"]}},
             ]
-        if step == 1:
-            return [{"tool": "write_file", "args": {"path": "data.csv", "content": DATA_CSV}}]
-        if step == 2:
+        if turn == 1:
+            return [{"tool": "write_file", "args": {"path": "data.csv", "content": DATA_CSV}},
+                    {"tool": "todo_update", "args": {"id": "t1", "status": "done"}}]
+        if turn == 2:
             return [{"text": "Search first, ranking later if it is needed."},
-                    {"tool": "write_file", "args": {"path": "search.py", "content": SEARCH_PY_UNRANKED}}]
-        if step == 3:
+                    {"tool": "write_file", "args": {"path": "search.py", "content": SEARCH_PY_UNRANKED}},
+                    {"tool": "todo_update", "args": {"id": "t2", "status": "done"}}]
+        if turn == 3:
             return [{"tool": "run_shell", "args": {"command": "python3 search.py --query 'roblox script'"}}]
-        if step == 4:
+        if turn == 4:
             return [{"text": "It returns matches. Adding a test."},
                     {"tool": "write_file", "args": {"path": "test_search.py", "content": SEARCH_TEST_WEAK}}]
-        if step == 5:
-            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}}]
+        if turn == 5:
+            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}},
+                    {"tool": "todo_update", "args": {"id": "t3", "status": "done"}}]
         return [{"tool": "finish", "args": {
             "summary": "Built search.py: loads data.csv, matches query terms, prints the top 3 results.",
             "tests_run": ["python3 test_search.py"],
         }}]
 
     def _repair(self, messages: list[Message]) -> list[dict[str, Any]]:
-        step = _tools_after_last_task(messages)
-        if step == 0:
+        turn = _turns_after_last_task(messages)
+        if turn == 0:
             return [
                 {"text": "The critic is right: the matches are not ranked, and the test would not notice. "
                          "Reading the file before changing it."},
                 {"tool": "read_file", "args": {"path": "search.py", "offset": 15, "limit": 20}},
+                {"tool": "todo_update", "args": {"id": "t4", "status": "active", "note": "repairing the ranking"}},
             ]
-        if step == 1:
+        if turn == 1:
             return [{"tool": "edit_file", "args": {
                 "path": "search.py",
                 "old_text": "    return scored",
                 "new_text": "    scored.sort(key=lambda pair: -pair[0])\n    return scored",
             }}]
-        if step == 2:
+        if turn == 2:
             return [{"text": "And a test that actually checks the ordering."},
                     {"tool": "write_file", "args": {"path": "test_search.py", "content": SEARCH_TEST_STRONG}}]
-        if step == 3:
-            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}}]
+        if turn == 3:
+            return [{"tool": "run_shell", "args": {"command": "python3 test_search.py"}},
+                    {"tool": "todo_update", "args": {"id": "t4", "status": "done"}}]
         return [{"tool": "finish", "args": {
             "summary": "Ranked the results by score and made the test assert the ordering.",
             "tests_run": ["python3 test_search.py"],
@@ -403,6 +407,8 @@ def _default_policy(role: str) -> Policy:
         return PlannerPolicy()
     if role == "critic":
         return CriticPolicy()
+    if role == "verifier":
+        return VerifierPolicy()
     return ExecutorPolicy()
 
 

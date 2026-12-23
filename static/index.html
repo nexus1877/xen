@@ -6,8 +6,8 @@
 <meta name="theme-color" content="#07080b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Xen">
-<title>Xen</title>
+<meta name="apple-mobile-web-app-title" content="Xen 2.1">
+<title>Xen 2.1</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="icon" href="/icon-192.png">
@@ -31,6 +31,7 @@
     --sidebar: 268px;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
   html, body { height: 100%; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
@@ -41,7 +42,6 @@
   button { font: inherit; color: inherit; cursor: pointer; }
   a { color: var(--accent); text-decoration: none; }
 
-  /* ---------- shell ---------- */
   .app { display: flex; min-height: 100dvh; }
   .sidebar {
     width: var(--sidebar); flex: 0 0 var(--sidebar);
@@ -57,11 +57,17 @@
   .brand b { font-size: 15px; letter-spacing: .2px; display: block; }
   .brand span { font-size: 11px; color: var(--faint); }
   .new-run {
-    margin: 4px 12px 12px; padding: 9px 12px; border-radius: 10px;
+    margin: 4px 12px 8px; padding: 9px 12px; border-radius: 10px;
     background: var(--accent-soft); border: 1px solid #223556; color: #cfe0ff;
     font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 7px;
   }
   .new-run:hover { background: #1b2b49; }
+  .filter { margin: 0 12px 8px; }
+  .filter input {
+    width: 100%; background: #0a0d12; border: 1px solid var(--line); border-radius: 9px;
+    color: var(--text); font: inherit; font-size: 12.5px; padding: 7px 9px; outline: none;
+  }
+  .filter input:focus { border-color: #2a3d5c; }
   .runs-head {
     display: flex; justify-content: space-between; align-items: center;
     padding: 4px 16px 6px; font-size: 10.5px; letter-spacing: 1px;
@@ -78,7 +84,8 @@
   .run-item.active { background: var(--surface-2); border-color: var(--line); }
   .ri-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex: 0 0 auto; background: var(--faint); }
   .ri-dot.finished { background: var(--ok); }
-  .ri-dot.error { background: var(--bad); }
+  .ri-dot.error, .ri-dot.interrupted { background: var(--bad); }
+  .ri-dot.cancelled { background: var(--warn); }
   .ri-dot.running { background: var(--accent); animation: pulse 1.1s infinite; }
   .ri-main { min-width: 0; flex: 1; }
   .ri-title {
@@ -120,7 +127,6 @@
   .chip.live { color: var(--ok); border-color: #1d3b2a; }
   .chip.stub { color: var(--warn); border-color: #3b3118; }
 
-  /* ---------- run header ---------- */
   .runheader {
     display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; overflow-x: auto;
     padding: 9px 16px; border-bottom: 1px solid var(--line-soft);
@@ -135,7 +141,8 @@
   .status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .status.running { color: var(--accent); border-color: #223556; }
   .status.finished { color: var(--ok); border-color: #1d3b2a; }
-  .status.error { color: var(--bad); border-color: #3b1d1d; }
+  .status.error, .status.interrupted { color: var(--bad); border-color: #3b1d1d; }
+  .status.cancelled { color: var(--warn); border-color: #3b3118; }
   .rh-sep { color: #2b3444; }
   .rh-models { color: var(--faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .rh-spacer { flex: 1; }
@@ -143,11 +150,14 @@
     font-size: 12px; padding: 5px 11px; border-radius: 8px; border: 1px solid #223556;
     background: var(--accent-soft); color: #cfe0ff;
   }
+  .stop-btn {
+    font-size: 12px; padding: 5px 11px; border-radius: 8px; border: 1px solid #4a2020;
+    background: #1c1010; color: #ffc9c9;
+  }
 
-  /* ---------- transcript ---------- */
   .transcript {
     flex: 1; width: 100%; max-width: 800px; margin: 0 auto;
-    padding: 18px 16px 8px; display: flex; flex-direction: column; gap: 12px;
+    padding: 18px 16px 150px; display: flex; flex-direction: column; gap: 12px;
   }
   .empty { margin: auto; text-align: center; color: var(--muted); padding: 30px 10px; }
   .empty h1 { color: var(--text); font-size: 23px; letter-spacing: -.4px; margin: 0 0 8px; }
@@ -169,10 +179,7 @@
   .say { white-space: pre-wrap; word-break: break-word; font-size: 14.5px; color: #cfd7e4; }
   .say.think { color: var(--muted); font-size: 14px; }
   .say.final { color: var(--text); font-size: 15px; }
-  .say.final::before {
-    content: ""; display: block; height: 1px; background: var(--line);
-    margin: 0 0 12px;
-  }
+  .say.final::before { content: ""; display: block; height: 1px; background: var(--line); margin: 0 0 12px; }
 
   .round {
     display: flex; align-items: center; gap: 10px; margin: 10px 0 2px;
@@ -180,15 +187,26 @@
   }
   .round::before, .round::after { content: ""; flex: 1; height: 1px; background: var(--line-soft); }
 
-  .plan-card, .critic {
+  .plan-card, .critic, .todo-card {
     border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
     padding: 11px 13px; font-size: 13.5px;
   }
   .plan-card { white-space: pre-wrap; color: #c3ccda; }
-  .plan-card .lbl, .critic .head {
+  .plan-card .lbl, .critic .head, .todo-card .head {
     display: block; font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase;
     color: var(--faint); margin-bottom: 7px;
   }
+  .todo-card ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .todo-card li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; color: #c3ccda; }
+  .todo-card li .box {
+    width: 15px; height: 15px; border-radius: 4px; border: 1px solid #2a3444; flex: 0 0 auto;
+    margin-top: 3px; display: grid; place-items: center; font-size: 10px; color: #06101f;
+  }
+  .todo-card li.done { color: var(--muted); text-decoration: line-through; }
+  .todo-card li.done .box { background: var(--ok); border-color: var(--ok); color: #04140a; }
+  .todo-card li.active .box { border-color: var(--accent); box-shadow: 0 0 0 2px #16233d; }
+  .todo-card li.blocked .box { border-color: var(--warn); background: #1a1408; }
+  .todo-card li .note { color: var(--faint); font-size: 11.5px; margin-left: 6px; }
   .critic.changes { border-color: #4a3a1a; background: #14100a; }
   .critic.approve { border-color: #1d3b2a; background: #0b1410; }
   .critic.changes .head { color: var(--warn); }
@@ -208,14 +226,10 @@
     border: 1px solid #4a3a1a; background: #14100a; color: var(--warn);
     border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
   }
+  .notice.info { border-color: var(--line); background: var(--surface); color: var(--muted); }
 
-  .tool {
-    border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden;
-  }
-  .tool summary {
-    list-style: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px;
-    font-size: 12.5px; cursor: pointer;
-  }
+  .tool { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+  .tool summary { list-style: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px; font-size: 12.5px; cursor: pointer; }
   .tool summary::-webkit-details-marker { display: none; }
   .tool .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
   .tool.running .dot { background: var(--accent); animation: pulse 1.1s infinite; }
@@ -231,9 +245,7 @@
   .tool-body { border-top: 1px solid var(--line-soft); }
   .tool-section { padding: 8px 12px; }
   .tool-section + .tool-section { border-top: 1px solid var(--line-soft); }
-  .tool-section .lbl {
-    font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--faint); margin-bottom: 5px;
-  }
+  .tool-section .lbl { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--faint); margin-bottom: 5px; }
   .tool pre {
     margin: 0; font-size: 11.8px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
     max-height: 300px; overflow: auto; color: #b9c4d4;
@@ -242,11 +254,10 @@
   .tool.ok .tool-section.out pre { color: #b6e3c4; }
   .tool.bad .tool-section.out pre { color: #f0b4b4; }
 
-  /* ---------- composer ---------- */
   .composer-wrap {
     position: sticky; bottom: 0; z-index: 15;
     padding: 8px 14px calc(10px + var(--kb) + env(safe-area-inset-bottom));
-    background: linear-gradient(180deg, rgba(7,8,11,0) 0%, rgba(7,8,11,.97) 14%, rgba(7,8,11,1) 40%);
+    background: linear-gradient(180deg, rgba(7,8,11,0) 0%, rgba(7,8,11,.94) 8%, rgba(7,8,11,1) 26%);
   }
   .composer-inner { max-width: 800px; margin: 0 auto; }
   .mode-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; padding-left: 2px; flex-wrap: nowrap; }
@@ -260,27 +271,10 @@
     font-size: 10.5px; color: var(--faint); margin-left: 4px; overflow: hidden;
     text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace;
   }
-  .composer {
-    display: flex; gap: 8px; align-items: flex-end; background: var(--surface);
-    border: 1px solid var(--line); border-radius: 15px; padding: 8px 8px 8px 13px;
-    transition: border-color .15s ease;
-  }
-  .composer:focus-within { border-color: #2a3d5c; }
-  .composer textarea {
-    flex: 1; resize: none; border: none; background: transparent; color: var(--text);
-    font: inherit; font-size: 15px; line-height: 1.45; max-height: 132px; outline: none;
-    padding: 4px 0;
-  }
-  .composer button {
-    border: none; border-radius: 10px; background: var(--accent); color: #04101f;
-    font-weight: 700; padding: 9px 15px; font-size: 14px;
-  }
-  .composer button:disabled { opacity: .45; }
   .hint { text-align: center; font-size: 10.5px; color: #4d5768; margin-top: 6px; }
 
   @keyframes pulse { 50% { opacity: .3; } }
 
-  /* ---------- mobile ---------- */
   @media (max-width: 860px) {
     .sidebar {
       position: fixed; top: 0; left: 0; bottom: 0; z-index: 40;
@@ -295,10 +289,9 @@
     .runheader { padding: 8px 13px; gap: 8px; font-size: 11.5px; }
     .rh-models, .rh-sep { display: none; }
     #rhStats { white-space: nowrap; }
-    .report-btn { white-space: nowrap; padding: 5px 10px; }
+    .report-btn, .stop-btn { white-space: nowrap; padding: 5px 10px; }
   }
 
-  /* ---------- composer v2 ---------- */
   .composer {
     display: block; background: #0a0a0b; border: 1px solid #232326; border-radius: 22px;
     padding: 12px 12px 10px; transition: border-color .15s ease;
@@ -319,8 +312,10 @@
     background: transparent; border: none; color: #8b9097; border-radius: 999px; font-size: 12.5px;
   }
   .composer-row .clip:hover { background: #17171a; color: #d7dade; }
-  .composer-row .clip .clip-label { max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
-    transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease; }
+  .composer-row .clip .clip-label {
+    max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
+    transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease;
+  }
   .composer-row .clip:hover .clip-label { max-width: 60px; opacity: 1; margin-left: 6px; }
   .composer-row .project {
     display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
@@ -333,6 +328,42 @@
     background: #1c1c1f; color: #6b6f76; border: none; transition: background .15s ease, color .15s ease;
   }
   .composer-row .send.ready { background: #f6f7f8; color: #0a0a0b; }
+  .composer-row .stop {
+    display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px;
+    background: #2a1414; color: #ffb4b4; border: 1px solid #4a2020;
+  }
+  .products { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; width: 100%; max-width: 720px; min-width: 0; margin: 0 auto 18px; }
+  .product-card {
+    text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 11px 13px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .product-card:hover { border-color: #2a3d5c; background: var(--surface-2); }
+  .product-card b { font-size: 13px; color: #dfe6f1; }
+  .product-card span { font-size: 11.8px; color: var(--muted); line-height: 1.4; }
+  .product-chip {
+    display: inline-flex; align-items: center; gap: 7px; margin: 0 0 7px 2px; padding: 4px 6px 4px 11px;
+    border-radius: 999px; background: var(--accent-soft); border: 1px solid #2a4570; color: #d6e4ff; font-size: 11.5px;
+  }
+  .product-chip button { background: transparent; border: none; color: #9db8ff; font-size: 13px; padding: 0 4px; }
+  .deliverable { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 12px 14px; }
+  .deliverable.ok { border-color: #1d3b2a; background: #0b1410; }
+  .deliverable.warn { border-color: #4a3a1a; background: #14100a; }
+  .deliverable.bad { border-color: #4a2020; background: #180d0d; }
+  .deliverable .head {
+    font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px;
+  }
+  .deliverable.ok .head { color: var(--ok); }
+  .deliverable.warn .head { color: var(--warn); }
+  .deliverable.bad .head { color: var(--bad); }
+  .deliverable ul { margin: 0 0 8px 16px; padding: 0; }
+  .deliverable li { font-size: 13px; color: #e3c9a0; margin: 4px 0; }
+  .deliverable .brief { white-space: pre-wrap; font-size: 13.5px; color: #cfd7e4; margin: 6px 0 10px; }
+  .deliverable details { margin-top: 6px; }
+  .deliverable summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+  .deliverable pre {
+    margin: 8px 0 0; font-size: 11.6px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+    max-height: 320px; overflow: auto; color: #b9c4d4; font-family: ui-monospace, Menlo, monospace;
+  }
   .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 12px 0 2px; }
   .pills button {
     display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px;
@@ -342,7 +373,7 @@
   .pills button:hover { color: #f2f3f5; border-color: #3a3a40; }
   .pills svg { opacity: .8; }
   .pills.hidden { display: none; }
-  .empty { padding: 9vh 6px 3vh; }
+  .empty { padding: 9vh 6px 3vh; width: 100%; min-width: 0; }
   .empty h1 { font-size: 30px; letter-spacing: -0.02em; text-align: center; margin: 0 0 12px; }
   .empty p { text-align: center; margin: 0 auto; max-width: 430px; }
 </style>
@@ -352,9 +383,10 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="mark">X</div>
-      <div><b>Xen 2.0</b><span id="sideProvider">connecting…</span></div>
+      <div><b>Xen 2.1</b><span id="sideProvider">connecting…</span></div>
     </div>
     <button class="new-run" id="newRun">＋ New run</button>
+    <div class="filter"><input id="runFilter" type="search" placeholder="Filter runs" aria-label="Filter runs"></div>
     <div class="runs-head"><span>Past runs</span><span id="runCount"></span></div>
     <div class="runs" id="runs"></div>
     <div class="side-foot">
@@ -368,7 +400,7 @@
     <header class="topbar">
       <button class="icon-btn" id="menuBtn" aria-label="Open menu">☰</button>
       <div class="titles">
-        <b>Xen 2.0</b>
+        <b>Xen 2.1</b>
         <span id="subtitle">connecting…</span>
       </div>
       <span class="chip" id="providerChip">…</span>
@@ -381,6 +413,7 @@
       <span class="rh-models" id="rhModels">—</span>
       <span class="rh-spacer"></span>
       <span id="rhStats">0 turns · 0s</span>
+      <button class="stop-btn" id="rhStop" hidden>Stop</button>
       <a class="report-btn" id="rhReport" href="#" target="_blank" rel="noopener" hidden>Report</a>
     </section>
 
@@ -388,6 +421,7 @@
 
     <div class="composer-wrap">
       <div class="composer-inner">
+        <div class="product-chip" id="productChip" hidden><span id="productChipName"></span><button id="productClear" aria-label="Clear the product">×</button></div>
         <div class="mode-bar">
           <button class="mode" data-mode="multi" id="modeMulti">3 models</button>
           <button class="mode" data-mode="single" id="modeSingle">1 model</button>
@@ -408,6 +442,9 @@
             <button type="button" id="send" class="send" aria-label="Send" disabled>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
             </button>
+            <button type="button" id="stop" class="stop" aria-label="Stop the run" hidden>
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
           </div>
         </div>
         <div class="pills" id="pills"></div>
@@ -422,6 +459,7 @@ const $ = (id) => document.getElementById(id);
 const transcriptEl = $('transcript');
 const inputEl = $('input');
 const sendEl = $('send');
+const stopEl = $('stop');
 const runsEl = $('runs');
 const runHeader = $('runHeader');
 const rhStatus = $('rhStatus');
@@ -429,18 +467,26 @@ const rhMode = $('rhMode');
 const rhModels = $('rhModels');
 const rhStats = $('rhStats');
 const rhReport = $('rhReport');
+const rhStop = $('rhStop');
 
+const productChip = $('productChip');
+const productChipName = $('productChipName');
 const sessionId = 'web-' + Math.random().toString(36).slice(2, 10);
 const state = {
   config: null,
   runs: [],
   currentId: null,
+  activeRun: null,
   busy: false,
   mode: localStorage.getItem('xen.mode') || 'multi',
   view: null,
+  filter: '',
+  lastTask: '',
+  liveTimer: null,
+  product: '',
+  products: [],
 };
 
-/* ---------- helpers ---------- */
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   if (cls) node.className = cls;
@@ -469,12 +515,21 @@ function fmtDuration(seconds) {
   if (seconds < 60) return seconds.toFixed(1) + 's';
   return Math.floor(seconds / 60) + 'm ' + Math.round(seconds % 60) + 's';
 }
+function fmtTokens(usage) {
+  if (!usage) return '';
+  const total = (usage.prompt_tokens || 0) + (usage.completion_tokens || 0);
+  if (!total) return '';
+  return total >= 1000 ? (total / 1000).toFixed(1) + 'k tok' : total + ' tok';
+}
 function shorten(text, n) {
   text = (text || '').replace(/\s+/g, ' ').trim();
   return text.length > n ? text.slice(0, n) + '…' : text;
 }
+function shortModel(name) {
+  if (!name) return 'model';
+  return name.replace(/^@cf\//, '').replace(/-instruct.*$/, '').replace(/-fp8.*$/, '');
+}
 
-/* ---------- run header ---------- */
 function showRunHeader(meta) {
   runHeader.hidden = false;
   const status = meta.status || 'running';
@@ -488,36 +543,77 @@ function showRunHeader(meta) {
     : shortModel(models.executor || models.model);
   const turns = meta.turns || 0;
   const dur = meta.duration || 0;
-  rhStats.textContent = `${turns} turn${turns === 1 ? '' : 's'} · ${fmtDuration(dur)}`;
+  const tok = fmtTokens(meta.usage);
+  rhStats.textContent = `${turns} turn${turns === 1 ? '' : 's'} · ${fmtDuration(dur)}` + (tok ? ' · ' + tok : '');
+  const live = status === 'running';
+  rhStop.hidden = !live;
+  stopEl.hidden = !live;
+  sendEl.hidden = live;
   if (meta.id) {
     rhReport.hidden = false;
     rhReport.href = '/report/' + meta.id;
   }
 }
-function shortModel(name) {
-  if (!name) return 'model';
-  return name.replace(/^@cf\//, '').replace(/-instruct.*$/, '').replace(/-fp8.*$/, '');
-}
 
-/* ---------- transcript view ---------- */
 function newView() {
-  return { bubble: null, lastTool: null, tools: [], userTurn: null };
+  return { bubble: null, lastTool: null, todos: null, todoItems: [], userTurn: null, count: 0 };
 }
-
 function clearTranscript() {
   transcriptEl.innerHTML = '';
   state.view = newView();
 }
-
+function stopLive() {
+  if (state.liveTimer) { clearInterval(state.liveTimer); state.liveTimer = null; }
+}
 function showEmptyState() {
+  stopLive();
   clearTranscript();
   const box = el('div', 'empty');
-  box.appendChild(el('h1', '', 'What are we building?'));
-  box.appendChild(el('p', '', 'Xen plans, writes the files, runs the code, and a second model reviews the result before it calls it done.'));
+  box.appendChild(el('h1', '', state.product ? productTitle() : 'What are we building?'));
+  box.appendChild(el('p', '', state.product
+    ? 'Describe the job in one message. The product does it end to end and hands back a checked deliverable.'
+    : 'Pick a product, or just ask. Xen plans the work, writes the files, runs the code, and reviews the result before it calls it done.'));
+  if (!state.product) {
+    const grid = el('div', 'products');
+    for (const product of state.products) {
+      const card = el('button', 'product-card');
+      card.appendChild(el('b', '', product.title));
+      card.appendChild(el('span', '', product.tagline));
+      card.onclick = () => selectProduct(product.slug);
+      grid.appendChild(card);
+    }
+    box.appendChild(grid);
+  }
   transcriptEl.appendChild(box);
   syncPills();
 }
-
+function productTitle() {
+  const found = state.products.find((item) => item.slug === state.product);
+  return found ? found.title : 'Xen';
+}
+function selectProduct(slug) {
+  state.product = slug || '';
+  localStorage.setItem('xen.product', state.product);
+  if (state.product) {
+    productChip.hidden = false;
+    productChipName.textContent = productTitle();
+    inputEl.placeholder = 'Describe the job for ' + productTitle() + '…';
+  } else {
+    productChip.hidden = true;
+    inputEl.placeholder = 'Ask Xen to build something…';
+  }
+  showEmptyState();
+  inputEl.focus();
+}
+async function loadProducts() {
+  try {
+    const res = await fetch('/api/products');
+    const data = await res.json();
+    state.products = data.products || [];
+  } catch (err) {
+    state.products = [];
+  }
+}
 function addUserTurn(text) {
   const empty = transcriptEl.querySelector('.empty');
   if (empty) empty.remove();
@@ -530,7 +626,6 @@ function addUserTurn(text) {
   state.view.bubble = null;
   scrollDown(true);
 }
-
 function addSay(text, cls) {
   if (!state.view.bubble) {
     const wrap = el('div', 'turn agent');
@@ -544,14 +639,12 @@ function addSay(text, cls) {
   state.view.bubble.textContent = state.view.bubble.dataset.text;
   scrollDown(false);
 }
-
 function markThinking() {
   if (state.view.bubble) {
     state.view.bubble.classList.add('think');
     state.view.bubble = null;
   }
 }
-
 function markFinal() {
   if (state.view.bubble && state.view.bubble.dataset.text) {
     state.view.bubble.classList.remove('think');
@@ -559,7 +652,6 @@ function markFinal() {
     state.view.bubble = null;
   }
 }
-
 function addTool(name, args) {
   markThinking();
   const box = el('details', 'tool running');
@@ -573,8 +665,7 @@ function addTool(name, args) {
   const body = el('div', 'tool-body');
   const inputSection = el('div', 'tool-section');
   inputSection.appendChild(el('div', 'lbl', 'input'));
-  const pre = el('pre', '', argText);
-  inputSection.appendChild(pre);
+  inputSection.appendChild(el('pre', '', argText));
   body.appendChild(inputSection);
   const outSection = el('div', 'tool-section out');
   outSection.appendChild(el('div', 'lbl', 'output'));
@@ -587,7 +678,6 @@ function addTool(name, args) {
   scrollDown(false);
   return state.view.lastTool;
 }
-
 function addToolResult(event) {
   const node = state.view.lastTool;
   if (!node) return;
@@ -598,13 +688,11 @@ function addToolResult(event) {
   if (!event.ok) node.box.open = true;
   scrollDown(false);
 }
-
 function addRoundDivider(text) {
   markThinking();
   transcriptEl.appendChild(el('div', 'round', text));
   scrollDown(false);
 }
-
 function addPlan(text) {
   markThinking();
   const card = el('div', 'plan-card');
@@ -613,12 +701,36 @@ function addPlan(text) {
   transcriptEl.appendChild(card);
   scrollDown(false);
 }
-
+function renderTodos(items) {
+  markThinking();
+  if (!state.view.todos) {
+    const card = el('div', 'todo-card');
+    card.appendChild(el('div', 'head', 'Plan'));
+    const list = el('ul');
+    card.appendChild(list);
+    transcriptEl.appendChild(card);
+    state.view.todos = { card, list };
+  }
+  const { card, list } = state.view.todos;
+  list.innerHTML = '';
+  let done = 0;
+  for (const item of items) {
+    if (item.status === 'done') done += 1;
+    const li = el('li', item.status);
+    li.appendChild(el('span', 'box', item.status === 'done' ? '✓' : ''));
+    const text = el('span', '', item.text);
+    li.appendChild(text);
+    if (item.note) li.appendChild(el('span', 'note', item.note));
+    list.appendChild(li);
+  }
+  const head = card.querySelector('.head');
+  head.textContent = `Plan · ${done}/${items.length} done`;
+  scrollDown(false);
+}
 function addCritic(event) {
   markThinking();
   const card = el('div', 'critic ' + (event.verdict === 'approve' ? 'approve' : 'changes'));
-  card.appendChild(el('div', 'head',
-    event.verdict === 'approve' ? 'Critic · approved' : 'Critic · changes requested'));
+  card.appendChild(el('div', 'head', event.verdict === 'approve' ? 'Critic · approved' : 'Critic · changes requested'));
   if (event.summary) card.appendChild(el('div', '', event.summary));
   if (event.defects && event.defects.length) {
     const ul = el('ul');
@@ -637,7 +749,21 @@ function addCritic(event) {
   transcriptEl.appendChild(card);
   scrollDown(false);
 }
-
+function addVerifier(event) {
+  markThinking();
+  const card = el('div', 'critic ' + (event.verdict === 'approve' ? 'approve' : 'changes'));
+  card.appendChild(el('div', 'head', event.verdict === 'approve' ? 'Verifier · claims match the record' : 'Verifier · unverified claims'));
+  if (event.summary) card.appendChild(el('div', '', event.summary));
+  if (event.claims && event.claims.length) {
+    const ul = el('ul');
+    for (const c of event.claims.slice(0, 6)) {
+      ul.appendChild(el('li', '', (c.what || c.claim || 'claim') + (c.where ? ' (' + c.where + ')' : '')));
+    }
+    card.appendChild(ul);
+  }
+  transcriptEl.appendChild(card);
+  scrollDown(false);
+}
 function addSummary(text) {
   const card = el('div', 'summary-card');
   card.appendChild(el('span', 'lbl', 'Summary'));
@@ -645,21 +771,53 @@ function addSummary(text) {
   transcriptEl.appendChild(card);
   scrollDown(false);
 }
-
-function addNotice(text) {
-  transcriptEl.appendChild(el('div', 'notice', text));
+function renderDeliverable(payload) {
+  markThinking();
+  const status = payload.status || 'delivered';
+  const card = el('div', 'deliverable ' + (status === 'delivered' ? 'ok' : status === 'failed' ? 'bad' : 'warn'));
+  card.appendChild(el('div', 'head', (payload.title || 'Deliverable') + ' · ' + status.replace(/_/g, ' ')));
+  if (payload.gaps && payload.gaps.length) {
+    const ul = el('ul');
+    for (const gap of payload.gaps) ul.appendChild(el('li', '', gap));
+    card.appendChild(ul);
+  }
+  const body = payload.deliverable || {};
+  if (body.brief) card.appendChild(el('div', 'brief', body.brief));
+  const details = el('details');
+  details.appendChild(el('summary', '', 'deliverable'));
+  details.appendChild(el('pre', '', JSON.stringify(body, null, 2)));
+  card.appendChild(details);
+  transcriptEl.appendChild(card);
   scrollDown(false);
 }
 
-/* ---------- one event -> UI ---------- */
+function addNotice(text, kind) {
+  transcriptEl.appendChild(el('div', 'notice' + (kind ? ' ' + kind : ''), text));
+  scrollDown(false);
+}
+
 function renderEvent(event) {
+  state.view.count = (state.view.count || 0) + 1;
   switch (event.type) {
-    case 'mode':
+    case 'start':
+      state.currentId = event.run_id;
+      state.activeRun = event.run_id;
       break;
+    case 'product':
+      addNotice(event.title + ': ' + (event.deliverable || ''), 'info');
+      break;
+    case 'deliverable':
+      renderDeliverable(event);
+      break;
+    case 'mode':
     case 'status':
+    case 'ping':
       break;
     case 'plan':
       addPlan(event.text);
+      break;
+    case 'todos':
+      renderTodos(event.items || []);
       break;
     case 'round':
       addRoundDivider(`Round ${event.index} · ${event.phase}`);
@@ -675,6 +833,12 @@ function renderEvent(event) {
       break;
     case 'critic':
       addCritic(event);
+      break;
+    case 'verifier':
+      addVerifier(event);
+      break;
+    case 'compact':
+      addNotice(event.text, 'info');
       break;
     case 'notice':
       addNotice(event.text);
@@ -695,16 +859,15 @@ function renderEvent(event) {
       break;
     case 'done':
       markFinal();
-      if (!state.view.bubble && !transcriptEl.querySelector('.say')) {
-        addSay('(no reply)', 'say');
-      }
+      if (!state.view.bubble && !transcriptEl.querySelector('.say')) addSay('(no reply)', 'say');
+      state.activeRun = null;
+      showRunHeader({ id: state.currentId, status: event.status || 'finished', mode: state.mode, models: modeModels() });
       break;
     default:
       break;
   }
 }
 
-/* ---------- data ---------- */
 async function loadConfig() {
   try {
     const res = await fetch('/api/config');
@@ -721,14 +884,13 @@ async function loadConfig() {
     $('sideProvider').textContent = cfg.provider === 'stub'
       ? 'stub mode · no model key'
       : cfg.provider + ' · ' + shortModel(cfg.models.single.executor);
-    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools · critic rounds: ${cfg.critic_rounds}`;
+    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools · ${cfg.critic_rounds} review rounds`;
     $('sideModels').textContent = cfg.multi_available ? 'multi-model ready' : 'single model';
   } catch (err) {
     $('subtitle').textContent = 'server unreachable';
     $('providerChip').textContent = 'offline';
   }
 }
-
 function setMode(mode, silent) {
   state.mode = mode;
   localStorage.setItem('xen.mode', mode);
@@ -741,31 +903,35 @@ function setMode(mode, silent) {
     ? `${shortModel(models.executor)} · critic ${shortModel(models.critic)}`
     : shortModel(models.executor);
 }
-
 async function loadRuns() {
   try {
     const res = await fetch('/api/runs');
     const data = await res.json();
     state.runs = data.runs || [];
     renderRuns();
-  } catch (err) { /* keep quiet */ }
+  } catch (err) {}
 }
-
 function renderRuns() {
   runsEl.innerHTML = '';
+  const needle = state.filter.toLowerCase();
+  const list = needle
+    ? state.runs.filter((run) => ((run.task || '') + ' ' + (run.id || '')).toLowerCase().includes(needle))
+    : state.runs;
   $('runCount').textContent = state.runs.length ? String(state.runs.length) : '';
-  if (!state.runs.length) {
-    runsEl.appendChild(el('div', 'empty-runs', 'No runs yet. Start one below.'));
+  if (!list.length) {
+    runsEl.appendChild(el('div', 'empty-runs', state.runs.length ? 'No run matches that filter.' : 'No runs yet. Start one below.'));
     return;
   }
-  for (const run of state.runs) {
+  for (const run of list) {
     const item = el('button', 'run-item' + (run.id === state.currentId ? ' active' : ''));
     item.appendChild(el('span', 'ri-dot ' + (run.status || '')));
     const main = el('span', 'ri-main');
     main.appendChild(el('span', 'ri-title', run.task || run.id));
     const bits = [];
     if (run.mode === 'multi') bits.push(`${run.rounds || 0} round${run.rounds === 1 ? '' : 's'}`);
+    if (run.status && run.status !== 'finished') bits.push(run.status);
     bits.push(relTime(run.started_at));
+    if (run.product) bits.push(run.product);
     if (run.degraded) bits.push('degraded');
     main.appendChild(el('span', 'ri-meta', bits.join(' · ')));
     item.appendChild(main);
@@ -773,21 +939,33 @@ function renderRuns() {
     runsEl.appendChild(item);
   }
 }
+async function fetchEvents(id) {
+  const res = await fetch('/api/runs/' + id + '/events');
+  if (!res.ok) throw new Error('no transcript');
+  return res.json();
+}
+function setHash(id) {
+  const next = id ? '#run-' + id : '#';
+  if (window.location.hash !== next) history.replaceState(null, '', next);
+}
+function hashRunId() {
+  const match = /^#run-([A-Za-z0-9_-]+)$/.exec(window.location.hash || '');
+  return match ? match[1] : '';
+}
 
 async function openRun(id) {
   if (state.busy) return;
   state.currentId = id;
+  setHash(id);
   closeNav();
+  stopLive();
   clearTranscript();
+  syncPills();
   renderRuns();
   showRunHeader({ id, status: 'running', mode: 'single' });
   try {
-    const res = await fetch('/api/runs/' + id + '/events');
-    if (!res.ok) throw new Error('no transcript');
-    const data = await res.json();
-    for (const event of data.events || []) {
-      renderEvent(event);
-    }
+    const data = await fetchEvents(id);
+    for (const event of data.events || []) renderEvent(event);
     const metaRes = await fetch('/api/runs/' + id);
     if (metaRes.ok) {
       const payload = await metaRes.json();
@@ -798,27 +976,61 @@ async function openRun(id) {
         mode: run.mode,
         models: run.models,
         duration: run.duration,
-        turns: (run.steps || []).filter(s => s.kind === 'text').length,
+        turns: (run.steps || []).filter((s) => s.kind === 'text').length,
+        usage: run.usage,
       });
+      if (run.product) renderDeliverable(run.product);
     }
     rhReport.hidden = false;
     rhReport.href = '/report/' + id;
+    if (data.live) {
+      state.activeRun = id;
+      let seen = (data.events || []).length;
+      state.liveTimer = setInterval(async () => {
+        try {
+          const next = await fetchEvents(id);
+          const events = next.events || [];
+          for (const event of events.slice(seen)) renderEvent(event);
+          seen = events.length;
+          if (!next.live) stopLive();
+        } catch (err) {
+          stopLive();
+        }
+      }, 2000);
+    }
   } catch (err) {
     addNotice('Could not load that transcript: ' + err.message);
   }
-  window.scrollTo({ top: 0 });
+  requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight }));
 }
 
-/* ---------- streaming ---------- */
+async function cancelRun() {
+  const id = state.activeRun || state.currentId;
+  if (!id) return;
+  stopEl.disabled = true;
+  rhStop.disabled = true;
+  try {
+    await fetch('/api/runs/' + id + '/cancel', { method: 'POST' });
+    addNotice('Stop requested. Xen finishes the step it is on and writes the report.');
+  } catch (err) {
+    addNotice('Could not stop the run: ' + err.message);
+  }
+  setTimeout(() => { stopEl.disabled = false; rhStop.disabled = false; }, 2000);
+}
+
 async function sendMessage(text) {
   const message = (text || '').trim();
   if (!message || state.busy) return;
   state.busy = true;
+  state.lastTask = message;
   sendEl.disabled = true;
+  stopEl.hidden = false;
+  sendEl.hidden = true;
   closeNav();
   const empty = transcriptEl.querySelector('.empty');
   if (empty) empty.remove();
   state.currentId = null;
+  state.activeRun = null;
   addUserTurn(message);
   showRunHeader({ status: 'running', mode: state.mode, models: modeModels(), turns: 0, duration: 0 });
   rhReport.hidden = true;
@@ -826,10 +1038,14 @@ async function sendMessage(text) {
   inputEl.style.height = 'auto';
 
   try {
-    const res = await fetch('/api/chat', {
+    const url = state.product ? '/api/products/' + state.product : '/api/chat';
+    const body = state.product
+      ? { request: message, session_id: sessionId }
+      : { message, session_id: sessionId, mode: state.mode };
+    const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, session_id: sessionId, mode: state.mode }),
+      body: JSON.stringify(body),
     });
     if (!res.ok || !res.body) {
       addNotice('Request failed: HTTP ' + res.status);
@@ -845,7 +1061,7 @@ async function sendMessage(text) {
       const chunks = buffer.split('\n\n');
       buffer = chunks.pop();
       for (const chunk of chunks) {
-        const line = chunk.split('\n').find(l => l.startsWith('data: '));
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
         if (!line) continue;
         let event;
         try { event = JSON.parse(line.slice(6)); } catch (e) { continue; }
@@ -853,10 +1069,13 @@ async function sendMessage(text) {
       }
     }
   } catch (err) {
-    addNotice('Connection lost: ' + err.message);
+    addNotice('Connection lost: ' + err.message + ' — the run keeps going on the server; reopen it from the sidebar.');
   } finally {
     state.busy = false;
+    state.activeRun = null;
     sendEl.disabled = false;
+    sendEl.hidden = false;
+    stopEl.hidden = true;
     syncPills();
     syncSend();
     inputEl.focus();
@@ -870,7 +1089,6 @@ function modeModels() {
   return state.mode === 'multi' ? cfg.models.multi : cfg.models.single;
 }
 
-/* ---------- nav / input ---------- */
 function openNav() { document.body.classList.add('nav-open'); }
 function closeNav() { document.body.classList.remove('nav-open'); }
 
@@ -879,7 +1097,9 @@ $('scrim').onclick = closeNav;
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeNav(); });
 $('newRun').onclick = () => {
   state.currentId = null;
+  setHash('');
   closeNav();
+  stopLive();
   showEmptyState();
   runHeader.hidden = true;
   renderRuns();
@@ -887,6 +1107,10 @@ $('newRun').onclick = () => {
 };
 $('modeMulti').onclick = () => setMode('multi');
 $('modeSingle').onclick = () => setMode('single');
+$('runFilter').addEventListener('input', (e) => { state.filter = e.target.value.trim(); renderRuns(); });
+$('productClear').onclick = () => selectProduct('');
+stopEl.onclick = cancelRun;
+rhStop.onclick = cancelRun;
 sendEl.onclick = () => sendMessage(inputEl.value);
 inputEl.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(inputEl.value); }
@@ -896,14 +1120,12 @@ function syncSend() {
   sendEl.classList.toggle('ready', ready);
   sendEl.disabled = !ready;
 }
-
 inputEl.addEventListener('input', () => {
   inputEl.style.height = 'auto';
   inputEl.style.height = Math.min(inputEl.scrollHeight, 200) + 'px';
   syncSend();
 });
 
-/* iOS: keep the composer above the keyboard */
 if (window.visualViewport) {
   const vv = window.visualViewport;
   const sync = () => {
@@ -915,20 +1137,32 @@ if (window.visualViewport) {
   sync();
 }
 
-/* PWA */
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   });
 }
 
+state.product = localStorage.getItem('xen.product') || '';
+loadProducts().then(() => {
+  const wanted = new URLSearchParams(location.search).get('product');
+  if (wanted && state.products.some((item) => item.slug === wanted)) state.product = wanted;
+  if (state.product && !state.products.some((item) => item.slug === state.product)) state.product = '';
+  selectProduct(state.product);
+});
 showEmptyState();
 loadConfig();
-loadRuns();
-setInterval(loadRuns, 20000);
+loadRuns().then(() => {
+  const deepLink = hashRunId();
+  if (deepLink) openRun(deepLink);
+});
+window.addEventListener('hashchange', () => {
+  const deepLink = hashRunId();
+  if (deepLink && deepLink !== state.currentId && !state.busy) openRun(deepLink);
+});
+setInterval(() => { if (!state.busy) loadRuns(); }, 20000);
 inputEl.focus();
 
-/* ---------- composer pills ---------- */
 var PILLS = [
   ['Explain a repo', 'M4 5h16M4 12h10M4 19h7', 'Read this repository and explain how it is put together: the entry points, the main modules and the data flow.'],
   ['Fix a bug', 'M12 3v3m0 12v3M3 12h3m12 0h3M6.5 6.5l2 2m7 7l2 2m0-11l-2 2m-7 7l-2 2', 'Find and fix the bug in this code, then run the tests to prove the fix works.'],
@@ -957,7 +1191,7 @@ function renderPills() {
 function syncPills() {
   var box = document.getElementById('pills');
   if (!box) return;
-  box.classList.toggle('hidden', state.busy || !transcriptEl.querySelector('.empty'));
+  box.classList.toggle('hidden', state.busy || !!state.product || !transcriptEl.querySelector('.empty'));
 }
 renderPills();
 syncSend();

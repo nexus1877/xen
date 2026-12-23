@@ -1,57 +1,32 @@
-"""Multi-model thinking: planner, executor, critic.
-
-The planner and the executor share one strong model; the critic is a different
-model that never writes code and never calls a tool. It reads what the executor
-actually did - the diffs, the commands, the exit codes - and either approves or
-names the defects that must change.
-
-Why a separate reviewer: the executor is inside the work and grades itself
-generously. A model that cannot edit anything has nothing to defend, and the
-"it runs, so it must be right" failure is exactly what it catches.
-
-Cost: three models burn the Workers AI daily neuron allowance faster, so the
-mode is a switch, and a quota error downgrades the run to single-model with a
-notice instead of killing it.
-"""
-
 from __future__ import annotations
 
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .agent import Agent, Emit, _noop, verify_record
+from .budget import Budget
 from .config import Settings
 from .providers.base import Message, Provider
+from .providers.retry import classify
 from .runrecord import RunRecord
 from .skills import SkillRegistry
 from .tools import ToolRegistry
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 
-QUOTA_HINTS = (
-    "neuron",
-    "quota",
-    "daily free allocation",
-    "rate limit",
-    "429",
-    "too many requests",
-    "capacity",
-    "exceeded",
-)
-
 
 def looks_like_quota(message: str) -> bool:
-    text = (message or "").lower()
-    return any(hint in text for hint in QUOTA_HINTS)
+    return classify(message) == "quota"
 
 
 @dataclass
 class CriticVerdict:
-    verdict: str  # approve | changes | unparsed
+    verdict: str
     defects: list[dict] = field(default_factory=list)
     summary: str = ""
     raw: str = ""
@@ -71,11 +46,7 @@ class CriticVerdict:
         return "\n".join(lines)
 
     def as_dict(self) -> dict:
-        return {
-            "verdict": self.verdict,
-            "summary": self.summary,
-            "defects": self.defects,
-        }
+        return {"verdict": self.verdict, "summary": self.summary, "defects": self.defects}
 
 
 def parse_verdict(text: str) -> CriticVerdict:
@@ -147,8 +118,6 @@ def parse_verdict(text: str) -> CriticVerdict:
 
 
 class TeamAgent:
-    """Plan with one model, execute with it, review with another."""
-
     def __init__(
         self,
         settings: Settings,
@@ -159,6 +128,9 @@ class TeamAgent:
         critic: Provider,
         verifier: Provider | None = None,
         kb=None,
+        budget: Budget | None = None,
+        should_stop: Callable[[], bool] | None = None,
+        executor_prompt_fn: Callable[[str], str] | None = None,
     ):
         self.settings = settings
         self.registry = registry
@@ -168,6 +140,12 @@ class TeamAgent:
         self.critic = critic
         self.verifier = verifier
         self.kb = kb
+        self.budget = budget or Budget(
+            max_steps=settings.max_total_steps, max_tokens=settings.max_total_tokens
+        )
+        self.should_stop = should_stop
+        self.executor_prompt_fn = executor_prompt_fn
+        self.last_notes: dict = {}
         self._env = Environment(
             loader=FileSystemLoader(str(PROMPT_DIR)),
             autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
@@ -175,8 +153,10 @@ class TeamAgent:
             lstrip_blocks=True,
         )
 
-    # -- model calls -------------------------------------------------------
-    async def _ask(self, provider: Provider, messages: list[Message], max_tokens: int) -> tuple[str, str]:
+    def stopping(self) -> bool:
+        return bool(self.should_stop and self.should_stop())
+
+    async def _ask(self, provider: Provider, messages: list[Message], max_tokens: int, role: str) -> tuple[str, str]:
         parts: list[str] = []
         error = ""
         try:
@@ -185,54 +165,59 @@ class TeamAgent:
             ):
                 if event.kind == "text":
                     parts.append(event.text)
+                elif event.kind == "notice":
+                    parts.append("")
+                elif event.kind == "usage":
+                    self.budget.spend_tokens(event.usage, role)
                 elif event.kind == "error":
                     error = event.error
-        except Exception as exc:  # noqa: BLE001 - a provider crash is a fact to report
+        except Exception as exc:
             error = f"{type(exc).__name__}: {exc}"
-        return "".join(p if isinstance(p, str) else str(p) for p in parts).strip(), error
+        return "".join(part if isinstance(part, str) else str(part) for part in parts).strip(), error
 
     async def _plan(self, task: str) -> tuple[str, str]:
         prompt = self._env.get_template("planner.jinja").render(task=task, max_steps=self.settings.max_steps)
-        return await self._ask(self.planner, [Message("user", prompt)], self.settings.max_tokens)
+        return await self._ask(self.planner, [Message("user", prompt)], self.settings.max_tokens, "planner")
+
+    def _brief(self, record: RunRecord) -> dict:
+        return {
+            "files": _file_brief(record),
+            "commands": _command_brief(record),
+            "issues": "\n".join(f"- {i}" for i in record.open_issues) or "- none recorded",
+            "tests": "\n".join(f"- {t}" for t in record.tests_run) or "- none recorded",
+            "plan_state": _todo_brief(record),
+        }
 
     async def _review(self, task: str, plan: str, record: RunRecord) -> tuple[CriticVerdict | None, str]:
+        brief = self._brief(record)
         prompt = self._env.get_template("critic.jinja").render(
             task=task,
             plan=plan or "(no plan was produced)",
             summary=record.summary or record.final_text or "(the executor wrote no summary)",
-            files=_file_brief(record),
-            commands=_command_brief(record),
-            issues="\n".join(f"- {i}" for i in record.open_issues) or "- none recorded",
-            tests="\n".join(f"- {t}" for t in record.tests_run) or "- none recorded",
+            **brief,
         )
-        text, error = await self._ask(
-            self.critic, [Message("user", prompt)], self.settings.critic_max_tokens
-        )
+        text, error = await self._ask(self.critic, [Message("user", prompt)], self.settings.critic_max_tokens, "critic")
         if error:
             return None, error
         return parse_verdict(text), ""
 
     async def _verify(self, task: str, plan: str, record: RunRecord) -> tuple[CriticVerdict | None, str]:
-        """Check the executor's claims against what the record shows actually happened."""
         if self.verifier is None:
             return None, "no verifier model is configured"
+        brief = self._brief(record)
         prompt = self._env.get_template("verifier.jinja").render(
             task=task,
             plan=plan or "(no plan was produced)",
             summary=record.summary or record.final_text or "(the executor wrote no summary)",
-            files=_file_brief(record),
-            commands=_command_brief(record),
-            issues="\n".join(f"- {i}" for i in record.open_issues) or "- none recorded",
-            tests="\n".join(f"- {t}" for t in record.tests_run) or "- none recorded",
+            **brief,
         )
         text, error = await self._ask(
-            self.verifier, [Message("user", prompt)], self.settings.critic_max_tokens
+            self.verifier, [Message("user", prompt)], self.settings.critic_max_tokens, "verifier"
         )
         if error:
             return None, error
         return parse_verdict(text), ""
 
-    # -- the loop ----------------------------------------------------------
     async def run(
         self,
         task: str,
@@ -240,6 +225,7 @@ class TeamAgent:
         emit: Emit | None = None,
         history: list[Message] | None = None,
         session_id: str = "",
+        run_id: str = "",
     ) -> RunRecord:
         emit = emit or _noop
         record = RunRecord(
@@ -248,6 +234,7 @@ class TeamAgent:
             model=f"executor={self.settings.model_for('executor')} critic={self.settings.model_for('critic')}",
             mode="multi",
             session_id=session_id,
+            **({"id": run_id} if run_id else {}),
         )
         record.models = {
             "planner": self.settings.model_for("planner"),
@@ -260,7 +247,7 @@ class TeamAgent:
         if plan_error:
             if looks_like_quota(plan_error):
                 record.degraded = True
-                record.notes.append("planner skipped: Workers AI allowance exhausted, running executor only")
+                record.notes.append("planner skipped: the model allowance is exhausted, running executor only")
             else:
                 record.notes.append(f"planner failed: {plan_error[:300]}")
         record.rounds.append({"index": 0, "plan": plan, "verdict": None, "defects": [], "summary": ""})
@@ -270,18 +257,42 @@ class TeamAgent:
         approved = False
         verifier_sent_back = 0
         rounds = max(1, int(self.settings.critic_rounds))
+        carry: list[Message] | None = None
 
         for index in range(1, rounds + 1):
+            if self.stopping():
+                record.cancelled = True
+                record.notes.append("stopped on request before round %d" % index)
+                break
+            exhausted = self.budget.exhausted()
+            if exhausted and index > 1:
+                record.open_issues.append(exhausted)
+                break
             await emit({"type": "round", "index": index, "phase": "executor", "rounds": rounds})
             executor_task = self._first_task(task, plan) if index == 1 else self._repair_task(task, feedback)
-            agent = Agent(self.executor, self.registry, self.skills, self.settings, kb=self.kb)
+            agent = Agent(
+                self.executor,
+                self.registry,
+                self.skills,
+                self.settings,
+                kb=self.kb,
+                role="executor",
+                budget=self.budget,
+                should_stop=self.should_stop,
+                prompt_fn=self.executor_prompt_fn,
+            )
             attempt = await agent.run(
                 executor_task,
                 emit=self._round_emit(emit, index),
-                history=history,
+                history=history if index == 1 else None,
                 session_id=session_id,
                 lifecycle=False,
+                messages=carry if index > 1 else None,
+                max_steps=self.budget.steps_left(self.settings.max_steps) or 1,
+                seed_todos=record.todos or None,
             )
+            carry = agent.last_messages
+            self.last_notes.update(agent.last_notes)
             record.merge(attempt)
             record.add_step("note", name=f"round {index} executor", detail=attempt.summary or attempt.final_text[:300])
 
@@ -293,15 +304,19 @@ class TeamAgent:
                 "verdict": None,
                 "defects": [],
                 "summary": "",
+                "usage": attempt.usage,
             }
             record.rounds.append(round_entry)
 
+            if attempt.cancelled:
+                record.cancelled = True
+                break
             if attempt.status == "error":
                 error_text = next((s.detail for s in attempt.steps if s.kind == "error"), "")
                 if looks_like_quota(error_text):
                     record.degraded = True
                     record.notes.append(
-                        "executor stopped on the Workers AI allowance; the run ended single-model with the work so far"
+                        "executor stopped on the model allowance; the run ended with the work so far"
                     )
                 else:
                     record.open_issues.append(f"round {index} executor failed: {error_text[:300]}")
@@ -313,9 +328,7 @@ class TeamAgent:
             if critic_error:
                 if looks_like_quota(critic_error):
                     record.degraded = True
-                    record.notes.append(
-                        "critic skipped: Workers AI allowance exhausted, so the run continued single-model"
-                    )
+                    record.notes.append("critic skipped: the model allowance is exhausted, so the run stopped reviewing")
                 else:
                     record.notes.append(f"critic failed: {critic_error[:300]}")
                 await emit({"type": "notice", "text": record.notes[-1]})
@@ -390,14 +403,14 @@ class TeamAgent:
 
         record.summary = record.summary or (record.rounds[-1].get("executor_summary") if record.rounds else "")
         record.final_text = record.final_text or record.summary
+        record.usage_by_role.update(self.budget.per_role)
         verify_record(record)
-        record.finish("finished")
+        record.finish("cancelled" if record.cancelled else "finished")
         await emit({"type": "meta", **record.meta()})
         await emit({"type": "report", "run_id": record.id, "status": record.status})
         await emit({"type": "done", "run_id": record.id, "status": record.status})
         return record
 
-    # -- helpers -----------------------------------------------------------
     def _round_emit(self, emit: Emit, index: int) -> Emit:
         async def wrapped(event: dict) -> None:
             if event.get("type") in {"meta", "report", "done", "status", "mode"}:
@@ -422,13 +435,17 @@ class TeamAgent:
         )
 
 
-def _file_brief(record: RunRecord, limit: int = 6, diff_chars: int = 1200) -> str:
+def _file_brief(record: RunRecord, limit: int = 6, diff_chars: int = 1200, full_chars: int = 2500) -> str:
     changed = record.changed_files()
     if not changed:
         return "(no files were changed)"
     blocks = []
     for file in changed[:limit]:
-        blocks.append(f"### {file.path} ({file.change})\n```diff\n{file.diff()[:diff_chars]}\n```")
+        body = file.after or ""
+        if len(body) <= full_chars:
+            blocks.append(f"### {file.path} ({file.change}), full content\n```\n{body}\n```")
+        else:
+            blocks.append(f"### {file.path} ({file.change}), diff\n```diff\n{file.diff()[:diff_chars]}\n```")
     if len(changed) > limit:
         blocks.append(f"... and {len(changed) - limit} more changed files")
     return "\n\n".join(blocks)
@@ -442,6 +459,13 @@ def _command_brief(record: RunRecord) -> str:
         first = command.command.splitlines()[0][:120]
         lines.append(f"- `{first}` -> exit {command.exit_code}")
         if command.exit_code not in (0, None):
-            tail = (command.stderr or command.stdout or "").strip().splitlines()[-3:]
+            tail = command.output().splitlines()[-3:]
             lines.extend(f"    {line[:160]}" for line in tail)
     return "\n".join(lines)
+
+
+def _todo_brief(record: RunRecord) -> str:
+    if not record.todos:
+        return "(the executor kept no plan)"
+    marks = {"done": "x", "active": ">", "pending": " ", "blocked": "!"}
+    return "\n".join(f"[{marks.get(todo.status, ' ')}] {todo.id} {todo.text}" for todo in record.todos)
