@@ -1,12 +1,3 @@
-"""Cloudflare Workers AI as the default brain.
-
-Workers AI exposes an OpenAI-compatible chat-completions endpoint at
-``/client/v4/accounts/{account_id}/ai/v1/chat/completions``, so the whole
-provider is a URL plus the model name. Function calling is supported by the
-larger text models (llama-3.3-70b-instruct-fp8-fast, qwen, gpt-oss), which is
-what the agent loop needs.
-"""
-
 from __future__ import annotations
 
 from typing import Any, AsyncIterator
@@ -21,9 +12,8 @@ DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 
 class CloudflareProvider(Provider):
     name = "cloudflare"
-    # Workers AI's OpenAI-compatible endpoint does not return native tool_calls
-    # for the chat models on the free plan: the model writes the call as JSON in
-    # its text instead. The harness therefore uses its text tool protocol.
+
+
     supports_tools = False
 
     def __init__(
@@ -76,10 +66,6 @@ class CloudflareProvider(Provider):
             yield event
 
     async def probe(self) -> dict[str, Any]:
-        """One tiny real completion, to prove the token and model work.
-
-        Costs a handful of neurons. Never called on the chat path.
-        """
         if not self.account_id or not self.api_token:
             return {"ok": False, "error": "missing CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN"}
         payload = {

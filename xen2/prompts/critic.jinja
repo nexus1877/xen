@@ -12,6 +12,9 @@ PLAN THE TEAM AGREED
 WHAT THE EXECUTOR SAID
 {{ summary }}
 
+THE EXECUTOR'S OWN PLAN, AS IT STANDS
+{{ plan_state }}
+
 COMMANDS IT RAN
 {{ commands }}
 
@@ -34,7 +37,10 @@ Decide with these rules, in this order:
 4. Is the output in the shape the task asked for (sorted, ranked, limited,
    formatted, named as specified)? If the task asked for order and nothing
    checks order, that is a defect.
-5. Ignore style, naming and "I would have written it differently". Only report
+5. Does the work match the plan the executor wrote? A step marked done with
+   nothing behind it, or a step left open while the summary claims completion,
+   is a defect.
+6. Ignore style, naming and "I would have written it differently". Only report
    what makes the result wrong or unproven.
 
 Report at most 3 defects. Each one needs a concrete required change, not advice.

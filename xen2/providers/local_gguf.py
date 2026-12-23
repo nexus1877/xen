@@ -1,15 +1,3 @@
-"""Offline fallback: a local GGUF file through llama-cpp-python.
-
-This is the path that runs with no account, no key and no network. Small local
-models are unreliable at native function calling, so by default this provider
-declares ``supports_tools = False`` and the agent uses the text tool protocol
-(one fenced ``tool`` block per turn). Set ``XEN_LOCAL_NATIVE_TOOLS=1`` to try
-the model's own tool-calling template instead.
-
-llama-cpp-python is an optional dependency: it is not in the Render image
-because a 512 MB box cannot hold both the harness and a model.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -42,13 +30,12 @@ class LocalGGUFProvider(Provider):
         self._llm: Any = None
         self._lock = threading.Lock()
 
-    # -- model loading -----------------------------------------------------
     def _ensure_model(self) -> Any:
         if self._llm is not None:
             return self._llm
         try:
-            from llama_cpp import Llama  # type: ignore[import-not-found]
-        except ImportError as exc:  # pragma: no cover - optional dependency
+            from llama_cpp import Llama
+        except ImportError as exc:
             raise RuntimeError(
                 "llama-cpp-python is not installed. Install it with "
                 "`pip install llama-cpp-python` to use the local provider."
@@ -66,7 +53,6 @@ class LocalGGUFProvider(Provider):
                 )
         return self._llm
 
-    # -- streaming ---------------------------------------------------------
     async def stream(
         self,
         messages: list[Message],
@@ -94,7 +80,7 @@ class LocalGGUFProvider(Provider):
                 for chunk in stream:
                     loop.call_soon_threadsafe(queue.put_nowait, ("chunk", chunk))
                 loop.call_soon_threadsafe(queue.put_nowait, ("end", None))
-            except Exception as exc:  # noqa: BLE001 - surfaced to the agent
+            except Exception as exc:
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
 
         threading.Thread(target=worker, name="xen-llama", daemon=True).start()

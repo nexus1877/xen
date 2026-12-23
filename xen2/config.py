@@ -1,9 +1,3 @@
-"""Xen 2.0 configuration.
-
-Everything is read from the environment so the same image runs locally, on
-Render, and inside the tests. No config file is required.
-"""
-
 from __future__ import annotations
 
 import os
@@ -40,14 +34,12 @@ def _bool(name: str, default: bool = False) -> bool:
 
 @dataclass
 class Settings:
-    # model
     provider: str = "auto"
     model: str = ""
     temperature: float = 0.2
     max_tokens: int = 1600
 
-    # multi-model thinking: planner + executor on one model, critic on another
-    mode: str = "multi"  # multi | single
+    mode: str = "multi"
     planner_model: str = "@cf/zai-org/glm-5.3"
     executor_model: str = "@cf/zai-org/glm-5.3"
     critic_model: str = "@cf/openai/gpt-oss-120b"
@@ -55,51 +47,57 @@ class Settings:
     critic_rounds: int = 3
     critic_max_tokens: int = 900
 
-    # loop
     max_steps: int = 24
     max_nudges: int = 3
     tool_timeout: int = 90
     memory_limit_mb: int = 320
     max_output_chars: int = 8000
+    max_total_steps: int = 0
+    max_total_tokens: int = 0
+    run_timeout: int = 1800
+    max_concurrent_runs: int = 1
+    heartbeat_seconds: int = 15
 
-    # paths
+    context_tokens: int = 14000
+    context_keep_recent: int = 6
+    compact_tool_chars: int = 600
+
+    provider_retries: int = 2
+    retry_base_delay: float = 0.8
+    fallback_model: str = ""
+
+    max_write_bytes: int = 2_000_000
+    web_max_bytes: int = 2_000_000
+    web_timeout: int = 30
+    search_backend: str = "duckduckgo"
+    search_results: int = 6
+
     workspace: Path = field(default_factory=lambda: Path(_env("XEN_WORKSPACE", "/tmp/xen-workspace")))
     data_dir: Path = field(default_factory=lambda: Path(_env("XEN_DATA_DIR", "/tmp/xen-data")))
     skills_dir: Path = field(default_factory=lambda: Path(_env("XEN_SKILLS_DIR", str(PACKAGE_ROOT / "skills"))))
     extra_skill_dirs: list[Path] = field(default_factory=list)
 
-    # Cloudflare Workers AI
     cf_account_id: str = field(default_factory=lambda: _env("CLOUDFLARE_ACCOUNT_ID"))
     cf_api_token: str = field(default_factory=lambda: _env("CLOUDFLARE_API_TOKEN"))
     cf_model: str = field(default_factory=lambda: _env("XEN_CF_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"))
     cf_base_url: str = field(default_factory=lambda: _env("XEN_CF_BASE_URL", "https://api.cloudflare.com/client/v4"))
 
-    # any OpenAI-compatible endpoint
     openai_api_key: str = field(default_factory=lambda: _env("OPENAI_API_KEY"))
     openai_base_url: str = field(default_factory=lambda: _env("OPENAI_BASE_URL", "https://api.openai.com/v1"))
     openai_model: str = field(default_factory=lambda: _env("XEN_OPENAI_MODEL", "gpt-4o-mini"))
 
-    # local GGUF through llama-cpp-python
     local_model_path: str = field(default_factory=lambda: _env("XEN_LOCAL_MODEL"))
     local_n_ctx: int = field(default_factory=lambda: _int("XEN_LOCAL_CTX", 4096))
     local_n_threads: int = field(default_factory=lambda: _int("XEN_LOCAL_THREADS", 2))
     local_native_tools: bool = field(default_factory=lambda: _bool("XEN_LOCAL_NATIVE_TOOLS", False))
 
-    # browser
     browser_backend: str = field(default_factory=lambda: _env("XEN_BROWSER_BACKEND", "http").lower())
     chrome_path: str = field(default_factory=lambda: _env("XEN_CHROME_PATH", "google-chrome"))
 
-    # app
     auth_token: str = field(default_factory=lambda: _env("XEN_APP_TOKEN"))
     cors_origin: str = field(default_factory=lambda: _env("XEN_CORS_ORIGIN", "*"))
 
     def resolved_provider(self) -> str:
-        """Which provider actually gets built.
-
-        ``auto`` prefers the user's own Cloudflare account (free tier, no
-        local memory), then a local GGUF, then any OpenAI-compatible key,
-        and only then the stub.
-        """
         name = (self.provider or "auto").lower()
         if name != "auto":
             return name
@@ -117,7 +115,6 @@ class Settings:
         (self.data_dir / "runs").mkdir(parents=True, exist_ok=True)
 
     def public(self) -> dict:
-        """What is safe to show in the UI."""
         return {
             "provider": self.resolved_provider(),
             "model": self.model_name(),
@@ -129,12 +126,15 @@ class Settings:
             "critic_rounds": self.critic_rounds,
             "workspace": str(self.workspace),
             "max_steps": self.max_steps,
+            "max_total_steps": self.max_total_steps,
+            "context_tokens": self.context_tokens,
+            "max_concurrent_runs": self.max_concurrent_runs,
             "browser_backend": self.browser_backend,
+            "search_backend": self.search_backend,
             "skills_dir": str(self.skills_dir),
         }
 
     def model_for(self, role: str) -> str:
-        """Which model plays a role. IDs are config so they can be swapped."""
         name = self.resolved_provider()
         if name == "cloudflare":
             return {
@@ -150,7 +150,6 @@ class Settings:
         return "stub-policy-v1"
 
     def multi_model(self) -> bool:
-        """Multi-model needs a provider that can address several models."""
         return self.mode == "multi" and self.resolved_provider() in {"cloudflare", "stub"}
 
     def model_name(self) -> str:
@@ -162,6 +161,9 @@ class Settings:
         if name == "local":
             return Path(self.local_model_path).name or "local-gguf"
         return "stub"
+
+    def step_budget(self) -> int:
+        return self.max_total_steps if self.max_total_steps > 0 else 0
 
 
 def load_settings(**overrides) -> Settings:
@@ -179,6 +181,22 @@ def load_settings(**overrides) -> Settings:
         critic_rounds=_int("XEN_CRITIC_ROUNDS", 3),
         memory_limit_mb=_int("XEN_MEMORY_LIMIT_MB", 320),
         max_output_chars=_int("XEN_MAX_OUTPUT_CHARS", 8000),
+        max_total_steps=_int("XEN_MAX_TOTAL_STEPS", 0),
+        max_total_tokens=_int("XEN_MAX_TOTAL_TOKENS", 0),
+        run_timeout=_int("XEN_RUN_TIMEOUT", 1800),
+        max_concurrent_runs=_int("XEN_MAX_CONCURRENT_RUNS", 1),
+        heartbeat_seconds=_int("XEN_HEARTBEAT_SECONDS", 15),
+        context_tokens=_int("XEN_CONTEXT_TOKENS", 14000),
+        context_keep_recent=_int("XEN_CONTEXT_KEEP_RECENT", 6),
+        compact_tool_chars=_int("XEN_COMPACT_TOOL_CHARS", 600),
+        provider_retries=_int("XEN_PROVIDER_RETRIES", 2),
+        retry_base_delay=_float("XEN_RETRY_BASE_DELAY", 0.8),
+        fallback_model=_env("XEN_FALLBACK_MODEL"),
+        max_write_bytes=_int("XEN_MAX_WRITE_BYTES", 2_000_000),
+        web_max_bytes=_int("XEN_WEB_MAX_BYTES", 2_000_000),
+        web_timeout=_int("XEN_WEB_TIMEOUT", 30),
+        search_backend=_env("XEN_SEARCH_BACKEND", "duckduckgo").lower(),
+        search_results=_int("XEN_SEARCH_RESULTS", 6),
     )
     extra = _env("XEN_EXTRA_SKILLS_DIR")
     if extra:

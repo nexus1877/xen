@@ -1,10 +1,3 @@
-"""End-to-end proof that the harness works without a model.
-
-The stub provider supplies the words; every tool call it makes is executed for
-real in a temporary workspace. If the loop, the sandbox, the file layer, the
-self-repair cycle or the report were broken, these tests fail.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -53,7 +46,7 @@ def test_skill_index_is_compact_and_load_is_capped():
     assert len(index) < 3000
 
     loaded = registry.load(["python", "debugging", "git", "web-apps"])
-    assert len(loaded) == 3  # MAX_SKILLS_PER_LOAD
+    assert len(loaded) == 3
     assert loaded[0].name == "python"
 
 
@@ -88,26 +81,26 @@ def test_full_run_with_real_tools(settings):
 
     record = asyncio.run(agent.run("Build the search CLI and prove it works.", emit=emit))
 
-    # the loop ran to completion
+
     assert record.status == "finished"
     assert record.summary, "no summary recorded"
     assert any(e["type"] == "done" for e in events)
 
-    # skills were loaded through the tool, not injected
+
     assert "python" in record.skills_loaded and "debugging" in record.skills_loaded
 
-    # real files exist on disk
+
     workspace = settings.workspace
     assert (workspace / "search.py").exists()
     assert (workspace / "data.csv").exists()
     assert (workspace / "test_search.py").exists()
 
-    # a real command failed, and a later one succeeded: the repair loop did work
+
     exit_codes = [c.exit_code for c in record.commands]
     assert 1 in exit_codes, f"expected a real failure, got {exit_codes}"
     assert exit_codes[-1] == 0, f"last command did not pass: {exit_codes}"
 
-    # the report is built from the record
+
     markdown = render_markdown(record)
     assert "## Files changed" in markdown
     assert "search.py" in markdown
@@ -115,7 +108,7 @@ def test_full_run_with_real_tools(settings):
     assert "KeyError" in markdown or "Traceback" in markdown
     assert "## Verification" in markdown
 
-    # every event the UI needs was emitted
+
     kinds = {e["type"] for e in events}
     assert {"status", "text", "tool_start", "tool_result", "report", "done"} <= kinds
 
@@ -145,7 +138,6 @@ def test_report_json_is_serialisable(settings):
 
 
 class _TextOnlyProvider:
-    """A local model with no native tool calling: text blocks only."""
 
     name = "local"
     model = "fake-gguf"
@@ -214,7 +206,7 @@ def test_edit_file_refuses_ambiguous_match(settings):
         asyncio.run(edit_file(ctx, "b.txt", "x", "y"))
     assert "appears 2 times" in str(error.value)
 
-    # through the registry the same failure comes back as a tool result
+
     from xen2.tools.base import ToolRegistry
     from xen2.tools.files import build_tools
 
@@ -240,7 +232,6 @@ def test_created_then_edited_file_shows_the_edit(settings):
     assert "-print('Title')" in diff and "+print('title')" in diff
 
 
-# -- multi-model team ------------------------------------------------------
 def _team(settings, critic=None, planner=None, executor=None):
     from xen2.providers import build_provider
     from xen2.team import TeamAgent
@@ -296,7 +287,7 @@ def test_multi_model_rounds_critic_then_repair(settings):
     assert "ranked" in reviewed[0]["defects"][0]["what"].lower()
     assert reviewed[1]["verdict"] == "approve"
 
-    # the repair is on disk, not just in the transcript
+
     source = (settings.workspace / "search.py").read_text()
     assert "scored.sort" in source
     assert "sorted(scores, reverse=True)" in (settings.workspace / "test_search.py").read_text()
@@ -330,7 +321,7 @@ def test_quota_exhaustion_degrades_to_single_model(settings):
 
     assert record.degraded is True
     assert any("critic skipped" in note for note in record.notes)
-    # the executor's work still landed
+
     assert (settings.workspace / "search.py").exists()
     assert "Degraded run" in render_markdown(record)
 
@@ -343,3 +334,450 @@ def test_multi_mode_is_refused_when_provider_has_one_model():
                           workspace="/tmp/xen-mm2", data_dir="/tmp/xen-mm2-data")
     assert cloud.multi_model() is True
     assert cloud.model_for("critic") == cloud.critic_model
+
+
+def test_text_tool_protocol_handles_nested_json_and_several_blocks():
+    text = (
+        'First one.\n```tool\n{"name": "write_file", "arguments": {"path": "a.json", "content": "{\\"k\\": [1, 2]}"}}\n```\n'
+        'And another.\n```tool\n{"tool": "run_shell", "arguments": {"command": "cat a.json"}}\n```\n'
+    )
+    calls = parse_text_tool_calls(text)
+    assert [call.name for call in calls] == ["write_file", "run_shell"]
+    assert calls[0].arguments["content"] == '{"k": [1, 2]}'
+
+
+def test_text_tool_protocol_reads_bare_objects():
+    calls = parse_text_tool_calls('I will {"name": "run_shell", "arguments": {"command": "ls"}} now')
+    assert len(calls) == 1 and calls[0].arguments == {"command": "ls"}
+
+
+def test_context_window_compacts_old_tool_output(settings):
+    from xen2.context import ContextWindow
+    from xen2.providers.base import Message, ToolCall
+
+    window = ContextWindow(max_tokens=1200, keep_recent=2, compact_tool_chars=200, reserve_output_tokens=0)
+    messages = [Message("system", "system prompt"), Message("user", "the task")]
+    for index in range(12):
+        call = ToolCall(id=f"c{index}", name="run_shell", arguments={"command": f"step {index}"})
+        messages.append(Message("assistant", f"turn {index}", [call]))
+        messages.append(Message("tool", "x" * 3000, tool_call_id=f"c{index}", name="run_shell"))
+
+    fitted, report = window.fit(messages)
+    assert report.changed
+    assert fitted[0].content == "system prompt"
+    assert fitted[1].content == "the task"
+    assert len(fitted) < len(messages)
+    assert report.after_tokens < report.before_tokens
+    last = fitted[-1]
+    assert last.role == "tool" and last.tool_call_id == "c11"
+
+
+def test_readonly_calls_run_together_and_keep_their_order(settings):
+    from xen2.providers.base import Provider, StreamEvent, ToolCall
+
+    (settings.workspace / "one.txt").write_text("first\n", encoding="utf-8")
+    (settings.workspace / "two.txt").write_text("second\n", encoding="utf-8")
+
+    class TwoReads(Provider):
+        name = "stub"
+        model = "two-reads"
+        supports_tools = True
+
+        def __init__(self):
+            self.turn = 0
+
+        async def stream(self, messages, tools=None, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                yield StreamEvent.call(ToolCall(id="a", name="read_file", arguments={"path": "one.txt"}))
+                yield StreamEvent.call(ToolCall(id="b", name="read_file", arguments={"path": "two.txt"}))
+            else:
+                yield StreamEvent.say("done")
+                yield StreamEvent.call(
+                    ToolCall(id="c", name="finish", arguments={"summary": "read both", "tests_run": []})
+                )
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = Agent(TwoReads(), build_registry(), skills, settings)
+    record = asyncio.run(agent.run("read both files"))
+
+    tool_messages = [m for m in agent.last_messages if m.role == "tool"]
+    assert [m.tool_call_id for m in tool_messages[:2]] == ["a", "b"]
+    assert "first" in tool_messages[0].content and "second" in tool_messages[1].content
+    assert record.status == "finished"
+
+
+def test_provider_retries_a_transient_error(settings):
+    from xen2.providers.base import Provider, StreamEvent
+    from xen2.providers.retry import RetryingProvider
+
+    class Flaky(Provider):
+        name = "cloudflare"
+        model = "flaky"
+        supports_tools = True
+
+        def __init__(self):
+            self.calls = 0
+
+        async def stream(self, messages, tools=None, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield StreamEvent.fail("HTTP 503: service temporarily unavailable")
+                return
+            yield StreamEvent.say("second attempt")
+
+    async def no_sleep(_):
+        return None
+
+    provider = RetryingProvider(Flaky(), attempts=2, base_delay=0, sleep=no_sleep)
+    events = asyncio.run(_collect(provider))
+    assert any(event.kind == "text" and event.text == "second attempt" for event in events)
+    assert provider.inner.calls == 2
+
+
+async def _collect(provider):
+    events = []
+    async for event in provider.stream([]):
+        events.append(event)
+    return events
+
+
+def test_auth_error_is_not_retried():
+    from xen2.providers.base import Provider, StreamEvent
+    from xen2.providers.retry import RetryingProvider
+
+    class Denied(Provider):
+        name = "cloudflare"
+        model = "denied"
+        supports_tools = True
+
+        def __init__(self):
+            self.calls = 0
+
+        async def stream(self, messages, tools=None, **kwargs):
+            self.calls += 1
+            yield StreamEvent.fail("HTTP 401: unauthorized")
+
+    async def no_sleep(_):
+        return None
+
+    provider = RetryingProvider(Denied(), attempts=3, base_delay=0, sleep=no_sleep)
+    events = asyncio.run(_collect(provider))
+    assert events[-1].kind == "error"
+    assert provider.inner.calls == 1
+
+
+def test_web_guard_refuses_internal_addresses(settings):
+    from xen2.tools.web import _guard_url
+
+    for url in ("http://127.0.0.1/", "http://localhost:8000/", "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.5/", "file:///etc/passwd"):
+        with pytest.raises(ToolError):
+            asyncio.run(_guard_url(url))
+
+
+def test_web_guard_refuses_a_public_name_that_resolves_private(settings, monkeypatch):
+    import xen2.tools.web as web
+
+    async def fake_resolve(host):
+        return ["10.1.2.3"]
+
+    monkeypatch.setattr(web, "_resolve", fake_resolve)
+    with pytest.raises(ToolError):
+        asyncio.run(web._guard_url("http://internal.example.com/"))
+
+
+def test_plan_tool_records_steps_and_finish_flags_open_ones(settings):
+    from xen2.runrecord import RunRecord
+    from xen2.tools.base import ToolContext
+    from xen2.tools.core import finish, todo_set, todo_update
+
+    record = RunRecord(task="plan")
+    ctx = ToolContext(workspace=settings.workspace, settings=settings, run=record, skills=None)
+    result = asyncio.run(todo_set(ctx, ["write the parser", "run the tests"]))
+    assert result.ok and len(record.todos) == 2
+    asyncio.run(todo_update(ctx, "t1", "done", "written"))
+    done = asyncio.run(finish(ctx, "did the first step", ["pytest"], []))
+    assert "plan step(s) still open" in done.output
+    assert any("t2" in issue for issue in record.open_issues)
+
+
+def test_stop_request_ends_the_run_as_cancelled(settings):
+    from xen2.providers.base import Provider, StreamEvent, ToolCall
+
+    class Slow(Provider):
+        name = "stub"
+        model = "slow"
+        supports_tools = True
+
+        async def stream(self, messages, tools=None, **kwargs):
+            yield StreamEvent.say("working")
+            yield StreamEvent.call(
+                ToolCall(id="a", name="run_shell", arguments={"command": "python3 -c 'import time;time.sleep(5)'"})
+            )
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    flag = {"stop": False}
+
+    def should_stop():
+        return flag["stop"]
+
+    agent = Agent(Slow(), build_registry(), skills, settings, should_stop=should_stop)
+
+    async def go():
+        task = asyncio.ensure_future(agent.run("run something slow"))
+        await asyncio.sleep(0.6)
+        flag["stop"] = True
+        return await task
+
+    record = asyncio.run(go())
+    assert record.cancelled is True
+    assert record.status == "cancelled"
+    assert any("stopped" in issue for issue in record.open_issues)
+
+
+def test_tool_arguments_are_coerced_to_their_schema(settings):
+    from xen2.tools.base import Tool, ToolResult, schema
+
+    async def handler(ctx, limit: int = 5, deep: bool = False):
+        return ToolResult(ok=True, output=f"{limit}:{deep}")
+
+    tool = Tool("t", "d", schema({"limit": {"type": "integer"}, "deep": {"type": "boolean"}}), handler)
+    result = asyncio.run(tool.run(None, {"limit": "7", "deep": "true"}))
+    assert result.output == "7:True"
+
+
+def test_the_final_plan_state_replaces_stale_plan_issues(settings):
+    from xen2.runrecord import RunRecord, TodoItem
+    from xen2.agent import verify_record
+
+    record = RunRecord(task="plan")
+    record.seed_todos([TodoItem(id="t1", text="one"), TodoItem(id="t2", text="two")])
+    record.open_issues = ["the plan was not finished: t2 (two)"]
+    record.record_command(command="true", tool="run_shell", exit_code=0, duration=0.0)
+    verify_record(record)
+    plan_issues = [issue for issue in record.open_issues if issue.startswith("the plan was not finished:")]
+    assert plan_issues == ["the plan was not finished: t1 (one), t2 (two)"]
+
+    record.update_todo("t1", "done")
+    record.update_todo("t2", "done")
+    verify_record(record)
+    assert not [issue for issue in record.open_issues if issue.startswith("the plan was not finished:")]
+
+
+def test_cancel_endpoint_stops_a_live_run(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv("XEN_PROVIDER", "stub")
+    monkeypatch.setenv("XEN_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("XEN_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("XEN_MAX_CONCURRENT_RUNS", "1")
+
+    from fastapi.testclient import TestClient
+    import xen2.app as appmod
+    from xen2.runrecord import RunRecord
+
+    class SlowRunner:
+        def __init__(self, should_stop):
+            self.should_stop = should_stop
+
+        async def run(self, task, *, emit=None, history=None, session_id="", run_id=""):
+            record = RunRecord(task=task, **({"id": run_id} if run_id else {}))
+            for step in range(60):
+                if self.should_stop and self.should_stop():
+                    record.cancelled = True
+                    record.finish("cancelled")
+                    await emit({"type": "meta", **record.meta()})
+                    await emit({"type": "report", "run_id": record.id, "status": record.status})
+                    await emit({"type": "done", "run_id": record.id, "status": record.status})
+                    return record
+                await emit({"type": "text", "delta": f"step {step}\n"})
+                await asyncio.sleep(0.05)
+            record.summary = "finished before the stop"
+            record.finish("finished")
+            await emit({"type": "done", "run_id": record.id, "status": record.status})
+            return record
+
+    monkeypatch.setattr(appmod, "make_runner", lambda mode, should_stop, budget: SlowRunner(should_stop))
+
+    client = TestClient(appmod.app)
+    lines: list[str] = []
+
+    def consume():
+        with client.stream("POST", "/api/chat", json={"message": "slow task", "mode": "single"}) as response:
+            for line in response.iter_lines():
+                if line:
+                    lines.append(line)
+
+    worker = threading.Thread(target=consume)
+    worker.start()
+    live = []
+    for _ in range(40):
+        time.sleep(0.1)
+        live = [run for run in client.get("/api/runs").json()["runs"] if run["status"] == "running"]
+        if live:
+            break
+    assert live, "no live run appeared"
+    cancelled = client.post(f"/api/runs/{live[0]['id']}/cancel")
+    assert cancelled.json()["ok"] is True
+    worker.join(timeout=10)
+    assert not worker.is_alive()
+    assert any("cancelled" in line for line in lines)
+    final = [run for run in client.get("/api/runs").json()["runs"] if run["id"] == live[0]["id"]]
+    assert final and final[0]["status"] == "cancelled"
+
+
+def test_product_catalog_is_complete():
+    from xen2.products import catalog, slugs
+
+    items = catalog()
+    assert slugs() == ["code-builder", "auto-debugger", "code-reviewer", "test-engineer", "project-planner", "web-researcher"]
+    for item in items:
+        assert item["title"].startswith("Xen ")
+        assert item["tagline"] and item["job"] and item["deliverable"]
+        assert item["tools"]
+
+
+def test_each_product_only_gets_the_tools_it_needs(settings):
+    from xen2.products import PRODUCTS
+    from xen2.products.base import ProductRunner
+
+    runner = ProductRunner(settings, SkillRegistry([ROOT / "xen2" / "skills"]), build_registry())
+    reviewer = runner.tools_for([product for product in PRODUCTS if product.slug == "code-reviewer"][0])
+    assert "edit_file" not in reviewer.names()
+    assert "apply_patch" not in reviewer.names()
+    assert "read_file" in reviewer.names()
+
+    planner = runner.tools_for([product for product in PRODUCTS if product.slug == "project-planner"][0])
+    assert "run_shell" not in planner.names()
+    assert "write_file" in planner.names()
+
+
+def test_product_prompts_render_with_the_request_and_the_contract(settings):
+    from xen2.products import get
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    for slug in ("code-builder", "auto-debugger", "code-reviewer", "test-engineer", "project-planner", "web-researcher"):
+        product = get(slug)
+        text = product.build_prompt(
+            request="a specific request string",
+            skills=skills,
+            tool_names=["read_file", "finish"],
+            workspace="/tmp/ws",
+            ledger="",
+            max_steps=10,
+            context_tokens=1000,
+        )
+        assert "a specific request string" in text
+        assert product.title in text
+        assert "finish" in text
+
+
+def test_code_reviewer_check_rejects_a_thin_review():
+    from xen2.products import get
+    from xen2.products.base import ProductResult
+
+    product = get("code-reviewer")
+    result = ProductResult(product=product.slug, title=product.title, status="delivered", request="x",
+                           deliverable={"review": {"summary": "", "findings": [{"severity": "urgent", "file": "a.py"}]}})
+    gaps = product.check(result)
+    assert any("severity" in gap for gap in gaps)
+    assert any("why" in gap for gap in gaps)
+    assert any("fix" in gap for gap in gaps)
+    assert any("summary" in gap for gap in gaps)
+
+    good = ProductResult(product=product.slug, title=product.title, status="delivered", request="x",
+                         deliverable={"review": {"summary": "solid", "findings": [
+                             {"severity": "high", "file": "a.py", "line": 3, "why": "raises on empty input", "fix": "guard"}]}})
+    assert product.check(good) == []
+
+
+def test_web_researcher_check_wants_two_domains_and_a_brief():
+    from xen2.products import get
+    from xen2.products.base import ProductResult
+
+    product = get("web-researcher")
+    single = ProductResult(product=product.slug, title=product.title, status="delivered", request="x",
+                           deliverable={"sources": [{"title": "a", "url": "https://one.example/a"}], "brief": "x" * 500})
+    gaps = product.check(single)
+    assert any("domain" in gap for gap in gaps)
+
+    thin = ProductResult(product=product.slug, title=product.title, status="delivered", request="x",
+                         deliverable={"sources": [], "brief": "short"})
+    assert any("sources.json" in gap for gap in product.check(thin))
+
+
+def test_auto_debugger_check_needs_a_reproduced_failure_and_a_root_cause(settings):
+    from xen2.products import get
+    from xen2.products.base import ProductResult
+    from xen2.runrecord import RunRecord
+
+    product = get("auto-debugger")
+    record = RunRecord(task="debug")
+    record.record_command(command="python3 app.py", tool="run_shell", exit_code=1, duration=0.1)
+    result = ProductResult(product=product.slug, title=product.title, status="delivered", request="x", record=record)
+    gaps = product.check(result)
+    assert any("root cause" in gap for gap in gaps)
+    assert any("re-run successfully" in gap for gap in gaps)
+    assert any("no file was changed" in gap for gap in gaps)
+
+
+class _ReviewerProvider:
+    name = "stub"
+    model = "reviewer"
+    supports_tools = True
+
+    def __init__(self):
+        self.turn = 0
+
+    async def stream(self, messages, tools=None, **kwargs):
+        from xen2.providers.base import StreamEvent, ToolCall
+
+        self.turn += 1
+        if self.turn == 1:
+            yield StreamEvent.call(
+                ToolCall(
+                    id="w1",
+                    name="write_file",
+                    arguments={
+                        "path": "review.json",
+                        "content": json.dumps(
+                            {
+                                "summary": "one real defect",
+                                "findings": [
+                                    {
+                                        "severity": "high",
+                                        "file": "app.py",
+                                        "line": 12,
+                                        "why": "open() without a context manager leaks on error",
+                                        "fix": "use a with block",
+                                    }
+                                ],
+                            }
+                        ),
+                    },
+                )
+            )
+        else:
+            yield StreamEvent.call(
+                ToolCall(id="f1", name="finish", arguments={"summary": "reviewed app.py, one high finding", "tests_run": []})
+            )
+
+
+def test_a_product_run_returns_a_checked_deliverable(settings, monkeypatch):
+    from xen2.products import get
+    from xen2.products.base import ProductRunner
+    import xen2.providers as providers
+
+    (settings.workspace / "app.py").write_text("data = open('x').read()\n", encoding="utf-8")
+    monkeypatch.setattr(providers, "build_provider", lambda *a, **k: _ReviewerProvider())
+    runner = ProductRunner(settings, SkillRegistry([ROOT / "xen2" / "skills"]), build_registry())
+    product = get("code-reviewer")
+    result = asyncio.run(runner.run(product, "review app.py"))
+
+    assert result.status == "delivered"
+    assert result.deliverable["counts"]["high"] == 1
+    assert result.deliverable["review"]["findings"][0]["file"] == "app.py"
+    assert result.gaps == []
+    assert "# Xen Code Reviewer" in result.markdown()
