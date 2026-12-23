@@ -296,7 +296,7 @@ def test_multi_model_rounds_critic_then_repair(settings):
     assert "## Rounds (3)" in markdown
     assert "Round 1 · critic requested changes" in markdown
     assert "Round 2 · critic approved" in markdown
-    assert "multi-model" in markdown
+    assert "**Model.**" not in markdown and "**Mode.**" not in markdown
 
     kinds = [e["type"] for e in events]
     assert kinds.count("round") >= 4 and "critic" in kinds and "plan" in kinds

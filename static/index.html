@@ -55,7 +55,8 @@
     display: grid; place-items: center; color: #06101f; font-weight: 800; font-size: 15px;
   }
   .brand b { font-size: 15px; letter-spacing: .2px; display: block; }
-  .brand span { font-size: 11px; color: var(--faint); }
+  .brand-name { flex: 1; min-width: 0; }
+  .sidebar .side-close { display: none; font-size: 17px; }
   .new-run {
     margin: 4px 12px 8px; padding: 9px 12px; border-radius: 10px;
     background: var(--accent-soft); border: 1px solid #223556; color: #cfe0ff;
@@ -92,7 +93,11 @@
     display: block; font-size: 13px; line-height: 1.35; color: #d5dcea;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .ri-meta { display: block; font-size: 11px; color: var(--faint); margin-top: 2px; }
+  .ri-preview {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; font-size: 11.8px; line-height: 1.4; color: #78839a; margin-top: 3px;
+  }
+  .ri-meta { display: block; font-size: 11px; color: var(--faint); margin-top: 3px; }
   .side-foot {
     border-top: 1px solid var(--line); padding: 10px 14px; display: flex;
     align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--faint);
@@ -120,13 +125,6 @@
   .topbar b { font-size: 14px; display: block; }
   .topbar span { font-size: 11.5px; color: var(--faint); display: block;
                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .chip {
-    font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
-    color: var(--muted); background: var(--surface); white-space: nowrap;
-  }
-  .chip.live { color: var(--ok); border-color: #1d3b2a; }
-  .chip.stub { color: var(--warn); border-color: #3b3118; }
-
   .runheader {
     display: flex; align-items: center; gap: 10px; flex-wrap: nowrap; overflow-x: auto;
     padding: 9px 16px; border-bottom: 1px solid var(--line-soft);
@@ -143,8 +141,6 @@
   .status.finished { color: var(--ok); border-color: #1d3b2a; }
   .status.error, .status.interrupted { color: var(--bad); border-color: #3b1d1d; }
   .status.cancelled { color: var(--warn); border-color: #3b3118; }
-  .rh-sep { color: #2b3444; }
-  .rh-models { color: var(--faint); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
   .rh-spacer { flex: 1; }
   .report-btn {
     font-size: 12px; padding: 5px 11px; border-radius: 8px; border: 1px solid #223556;
@@ -181,96 +177,18 @@
   .say.final { color: var(--text); font-size: 15px; }
   .say.final::before { content: ""; display: block; height: 1px; background: var(--line); margin: 0 0 12px; }
 
-  .round {
-    display: flex; align-items: center; gap: 10px; margin: 10px 0 2px;
-    font-size: 10px; letter-spacing: 1.1px; text-transform: uppercase; color: var(--faint);
-  }
-  .round::before, .round::after { content: ""; flex: 1; height: 1px; background: var(--line-soft); }
-
-  .plan-card, .critic, .todo-card {
-    border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
-    padding: 11px 13px; font-size: 13.5px;
-  }
-  .plan-card { white-space: pre-wrap; color: #c3ccda; }
-  .plan-card .lbl, .critic .head, .todo-card .head {
-    display: block; font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase;
-    color: var(--faint); margin-bottom: 7px;
-  }
-  .todo-card ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-  .todo-card li { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; color: #c3ccda; }
-  .todo-card li .box {
-    width: 15px; height: 15px; border-radius: 4px; border: 1px solid #2a3444; flex: 0 0 auto;
-    margin-top: 3px; display: grid; place-items: center; font-size: 10px; color: #06101f;
-  }
-  .todo-card li.done { color: var(--muted); text-decoration: line-through; }
-  .todo-card li.done .box { background: var(--ok); border-color: var(--ok); color: #04140a; }
-  .todo-card li.active .box { border-color: var(--accent); box-shadow: 0 0 0 2px #16233d; }
-  .todo-card li.blocked .box { border-color: var(--warn); background: #1a1408; }
-  .todo-card li .note { color: var(--faint); font-size: 11.5px; margin-left: 6px; }
-  .critic.changes { border-color: #4a3a1a; background: #14100a; }
-  .critic.approve { border-color: #1d3b2a; background: #0b1410; }
-  .critic.changes .head { color: var(--warn); }
-  .critic.approve .head { color: var(--ok); }
-  .critic ul { margin: 8px 0 0 16px; padding: 0; }
-  .critic li { margin: 5px 0; color: #d3dbe7; }
-  .critic .defect-where { color: var(--faint); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
-  .summary-card {
-    border: 1px solid #1d3b2a; background: #0b1410; border-radius: 12px;
-    padding: 11px 13px; font-size: 14.5px; color: #e2f0e6; white-space: pre-wrap;
-  }
-  .summary-card .lbl {
-    display: block; font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase;
-    color: #4e8a68; margin-bottom: 6px;
-  }
   .notice {
     border: 1px solid #4a3a1a; background: #14100a; color: var(--warn);
     border-radius: 10px; padding: 9px 12px; font-size: 12.5px;
   }
   .notice.info { border-color: var(--line); background: var(--surface); color: var(--muted); }
 
-  .tool { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
-  .tool summary { list-style: none; display: flex; align-items: center; gap: 9px; padding: 9px 12px; font-size: 12.5px; cursor: pointer; }
-  .tool summary::-webkit-details-marker { display: none; }
-  .tool .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
-  .tool.running .dot { background: var(--accent); animation: pulse 1.1s infinite; }
-  .tool.ok .dot { background: var(--ok); }
-  .tool.bad .dot { background: var(--bad); }
-  .tool .name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #9db8ff; }
-  .tool .args {
-    color: var(--faint); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
-  }
-  .tool .chev { color: var(--faint); transition: transform .15s ease; }
-  .tool[open] .chev { transform: rotate(90deg); }
-  .tool-body { border-top: 1px solid var(--line-soft); }
-  .tool-section { padding: 8px 12px; }
-  .tool-section + .tool-section { border-top: 1px solid var(--line-soft); }
-  .tool-section .lbl { font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--faint); margin-bottom: 5px; }
-  .tool pre {
-    margin: 0; font-size: 11.8px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
-    max-height: 300px; overflow: auto; color: #b9c4d4;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  .tool.ok .tool-section.out pre { color: #b6e3c4; }
-  .tool.bad .tool-section.out pre { color: #f0b4b4; }
-
   .composer-wrap {
     position: sticky; bottom: 0; z-index: 15;
-    padding: 8px 14px calc(10px + var(--kb) + env(safe-area-inset-bottom));
-    background: linear-gradient(180deg, rgba(7,8,11,0) 0%, rgba(7,8,11,.94) 8%, rgba(7,8,11,1) 26%);
+    padding: 16px 14px calc(10px + var(--kb) + env(safe-area-inset-bottom));
+    background: #07080b;
   }
   .composer-inner { max-width: 800px; margin: 0 auto; }
-  .mode-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; padding-left: 2px; flex-wrap: nowrap; }
-  .mode {
-    background: transparent; border: 1px solid var(--line); color: var(--muted);
-    border-radius: 999px; padding: 4px 10px; font-size: 11.5px; white-space: nowrap;
-  }
-  .mode.active { background: var(--accent-soft); border-color: #2a4570; color: #d6e4ff; }
-  .mode[disabled] { opacity: .45; cursor: not-allowed; }
-  .mode-models {
-    font-size: 10.5px; color: var(--faint); margin-left: 4px; overflow: hidden;
-    text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Menlo, monospace;
-  }
   .hint { text-align: center; font-size: 10.5px; color: #4d5768; margin-top: 6px; }
 
   @keyframes pulse { 50% { opacity: .3; } }
@@ -284,52 +202,56 @@
     body.nav-open .sidebar { transform: translateX(0); }
     body.nav-open .scrim { opacity: 1; pointer-events: auto; }
     #menuBtn { display: grid; }
-    .transcript { padding: 14px 13px 6px; }
+    .sidebar .side-close { display: grid; }
+    .transcript { padding: 14px 13px 210px; }
     .bubble { max-width: 92%; }
     .runheader { padding: 8px 13px; gap: 8px; font-size: 11.5px; }
-    .rh-models, .rh-sep { display: none; }
     #rhStats { white-space: nowrap; }
     .report-btn, .stop-btn { white-space: nowrap; padding: 5px 10px; }
   }
 
   .composer {
-    display: block; background: #0a0a0b; border: 1px solid #232326; border-radius: 22px;
-    padding: 12px 12px 10px; transition: border-color .15s ease;
+    display: block; background: #171717; border: 1px solid #262626; border-radius: 12px;
+    padding: 0; overflow: hidden;
   }
-  .composer:focus-within { border-color: #34343a; }
   .composer textarea {
     display: block; width: 100%; box-sizing: border-box; min-height: 60px; max-height: 200px;
     resize: none; overflow: hidden; border: none; outline: none; box-shadow: none;
-    background: transparent; color: #f2f3f5; font: inherit; font-size: 15.5px; line-height: 1.5;
-    padding: 4px 2px 8px; scrollbar-width: none;
+    background: transparent; color: #ffffff; font: inherit; font-size: 14px; line-height: 20px;
+    padding: 12px 16px; scrollbar-width: none;
   }
   .composer textarea::-webkit-scrollbar { display: none; }
-  .composer textarea::placeholder { color: #6b6f76; }
-  .composer-row { display: flex; align-items: center; gap: 8px; }
+  .composer textarea::placeholder { color: #737373; }
+  .composer-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; }
   .composer-row .grow { flex: 1; }
   .composer-row .clip {
-    display: inline-flex; align-items: center; height: 32px; padding: 0 9px;
-    background: transparent; border: none; color: #8b9097; border-radius: 999px; font-size: 12.5px;
+    display: inline-flex; align-items: center; gap: 4px; padding: 8px;
+    background: transparent; border: none; color: #a1a1aa; border-radius: 8px; font-size: 12px;
+    transition: background .15s ease;
   }
-  .composer-row .clip:hover { background: #17171a; color: #d7dade; }
+  .composer-row .clip svg { color: #ffffff; }
+  .composer-row .clip:hover { background: #262626; }
   .composer-row .clip .clip-label {
     max-width: 0; overflow: hidden; white-space: nowrap; opacity: 0;
-    transition: max-width .18s ease, opacity .18s ease, margin-left .18s ease;
+    transition: max-width .18s ease, opacity .18s ease;
   }
-  .composer-row .clip:hover .clip-label { max-width: 60px; opacity: 1; margin-left: 6px; }
+  .composer-row .clip:hover .clip-label { max-width: 60px; opacity: 1; }
   .composer-row .project {
-    display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
-    background: transparent; color: #9aa0a8; border: 1px dashed #3a3a40; border-radius: 999px;
-    font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
+    background: transparent; color: #a1a1aa; border: 1px dashed #404040; border-radius: 8px;
+    font-size: 14px; line-height: 20px; transition: background .15s ease, border-color .15s ease;
   }
-  .composer-row .project:hover { color: #e6e8eb; border-color: #4c4c54; }
+  .composer-row .project:hover { background: #262626; border-color: #525252; }
   .composer-row .send {
-    display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px;
-    background: #1c1c1f; color: #6b6f76; border: none; transition: background .15s ease, color .15s ease;
+    display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 8px;
+    background: transparent; color: #a1a1aa; border: 1px solid #404040;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
   }
-  .composer-row .send.ready { background: #f6f7f8; color: #0a0a0b; }
+  .composer-row .send:hover { background: #262626; border-color: #525252; }
+  .composer-row .send.ready { background: #ffffff; color: #000000; }
+  .composer-row .send.ready:hover { background: #e5e5e5; border-color: #525252; }
   .composer-row .stop {
-    display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 999px;
+    display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 8px;
     background: #2a1414; color: #ffb4b4; border: 1px solid #4a2020;
   }
   .products { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; width: 100%; max-width: 720px; min-width: 0; margin: 0 auto 18px; }
@@ -345,37 +267,22 @@
     border-radius: 999px; background: var(--accent-soft); border: 1px solid #2a4570; color: #d6e4ff; font-size: 11.5px;
   }
   .product-chip button { background: transparent; border: none; color: #9db8ff; font-size: 13px; padding: 0 4px; }
-  .deliverable { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 12px 14px; }
-  .deliverable.ok { border-color: #1d3b2a; background: #0b1410; }
-  .deliverable.warn { border-color: #4a3a1a; background: #14100a; }
-  .deliverable.bad { border-color: #4a2020; background: #180d0d; }
-  .deliverable .head {
-    font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px;
-  }
-  .deliverable.ok .head { color: var(--ok); }
-  .deliverable.warn .head { color: var(--warn); }
-  .deliverable.bad .head { color: var(--bad); }
-  .deliverable ul { margin: 0 0 8px 16px; padding: 0; }
-  .deliverable li { font-size: 13px; color: #e3c9a0; margin: 4px 0; }
-  .deliverable .brief { white-space: pre-wrap; font-size: 13.5px; color: #cfd7e4; margin: 6px 0 10px; }
-  .deliverable details { margin-top: 6px; }
-  .deliverable summary { cursor: pointer; font-size: 12px; color: var(--muted); }
-  .deliverable pre {
-    margin: 8px 0 0; font-size: 11.6px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
-    max-height: 320px; overflow: auto; color: #b9c4d4; font-family: ui-monospace, Menlo, monospace;
-  }
-  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 12px 0 2px; }
+  .pills { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin: 16px 0 2px; }
   .pills button {
-    display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px;
-    background: transparent; border: 1px solid #26262a; border-radius: 999px;
-    color: #8b9097; font-size: 12.5px; transition: color .15s ease, border-color .15s ease;
+    display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px;
+    background: #171717; border: 1px solid #262626; border-radius: 999px;
+    color: #a1a1aa; font-size: 12px; line-height: 16px;
+    transition: color .15s ease, background .15s ease;
   }
-  .pills button:hover { color: #f2f3f5; border-color: #3a3a40; }
-  .pills svg { opacity: .8; }
+  .pills button:hover { color: #ffffff; background: #262626; }
+  .pills svg { width: 16px; height: 16px; opacity: 1; }
   .pills.hidden { display: none; }
-  .empty { padding: 9vh 6px 3vh; width: 100%; min-width: 0; }
-  .empty h1 { font-size: 30px; letter-spacing: -0.02em; text-align: center; margin: 0 0 12px; }
-  .empty p { text-align: center; margin: 0 auto; max-width: 430px; }
+  .empty { padding: 7vh 6px 3vh; width: 100%; min-width: 0; }
+  .empty h1 {
+    font-size: 36px; line-height: 40px; font-weight: 700; color: #ffffff;
+    text-align: center; margin: 0 0 32px;
+  }
+  .empty p { text-align: center; margin: 0 auto 24px; max-width: 430px; }
 </style>
 </head>
 <body>
@@ -383,14 +290,14 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="mark">X</div>
-      <div><b>Xen</b><span id="sideProvider">connecting…</span></div>
+      <div class="brand-name"><b>Xen</b></div>
+      <button class="icon-btn side-close" id="sideClose" aria-label="Close the conversation list">×</button>
     </div>
     <button class="new-run" id="newRun">＋ New run</button>
-    <div class="filter"><input id="runFilter" type="search" placeholder="Filter runs" aria-label="Filter runs"></div>
-    <div class="runs-head"><span>Past runs</span><span id="runCount"></span></div>
+    <div class="filter"><input id="runFilter" type="search" placeholder="Filter conversations" aria-label="Filter conversations"></div>
+    <div class="runs-head"><span>Conversations</span><span id="runCount"></span></div>
     <div class="runs" id="runs"></div>
     <div class="side-foot">
-      <span id="sideModels">—</span>
       <a href="/api/skills" target="_blank" rel="noopener">Skills</a>
     </div>
   </aside>
@@ -398,19 +305,15 @@
 
   <main class="main">
     <header class="topbar">
-      <button class="icon-btn" id="menuBtn" aria-label="Open menu">☰</button>
+      <button class="icon-btn" id="menuBtn" aria-label="Open the conversation list">☰</button>
       <div class="titles">
         <b>Xen</b>
         <span id="subtitle">connecting…</span>
       </div>
-      <span class="chip" id="providerChip">…</span>
     </header>
 
     <section class="runheader" id="runHeader" hidden>
       <span class="status running" id="rhStatus">running</span>
-      <span id="rhMode">multi-model</span>
-      <span class="rh-sep">·</span>
-      <span class="rh-models" id="rhModels">—</span>
       <span class="rh-spacer"></span>
       <span id="rhStats">0 turns · 0s</span>
       <button class="stop-btn" id="rhStop" hidden>Stop</button>
@@ -422,11 +325,6 @@
     <div class="composer-wrap">
       <div class="composer-inner">
         <div class="product-chip" id="productChip" hidden><span id="productChipName"></span><button id="productClear" aria-label="Clear the product">×</button></div>
-        <div class="mode-bar">
-          <button class="mode" data-mode="multi" id="modeMulti">3 models</button>
-          <button class="mode" data-mode="single" id="modeSingle">1 model</button>
-          <span class="mode-models" id="modeModels"></span>
-        </div>
         <div class="composer" id="composerCard">
           <textarea id="input" rows="2" placeholder="Ask Xen to build something…" enterkeyhint="send"></textarea>
           <div class="composer-row">
@@ -463,8 +361,6 @@ const stopEl = $('stop');
 const runsEl = $('runs');
 const runHeader = $('runHeader');
 const rhStatus = $('rhStatus');
-const rhMode = $('rhMode');
-const rhModels = $('rhModels');
 const rhStats = $('rhStats');
 const rhReport = $('rhReport');
 const rhStop = $('rhStop');
@@ -478,7 +374,6 @@ const state = {
   currentId: null,
   activeRun: null,
   busy: false,
-  mode: localStorage.getItem('xen.mode') || 'multi',
   view: null,
   filter: '',
   lastTask: '',
@@ -521,26 +416,11 @@ function fmtTokens(usage) {
   if (!total) return '';
   return total >= 1000 ? (total / 1000).toFixed(1) + 'k tok' : total + ' tok';
 }
-function shorten(text, n) {
-  text = (text || '').replace(/\s+/g, ' ').trim();
-  return text.length > n ? text.slice(0, n) + '…' : text;
-}
-function shortModel(name) {
-  if (!name) return 'model';
-  return name.replace(/^@cf\//, '').replace(/-instruct.*$/, '').replace(/-fp8.*$/, '');
-}
-
 function showRunHeader(meta) {
   runHeader.hidden = false;
   const status = meta.status || 'running';
   rhStatus.textContent = status;
   rhStatus.className = 'status ' + status;
-  const mode = meta.mode || 'single';
-  rhMode.textContent = mode === 'multi' ? 'multi-model' : 'single model';
-  const models = meta.models || {};
-  rhModels.textContent = mode === 'multi'
-    ? `${shortModel(models.executor)} → ${shortModel(models.critic)}`
-    : shortModel(models.executor || models.model);
   const turns = meta.turns || 0;
   const dur = meta.duration || 0;
   const tok = fmtTokens(meta.usage);
@@ -556,7 +436,7 @@ function showRunHeader(meta) {
 }
 
 function newView() {
-  return { bubble: null, lastTool: null, todos: null, todoItems: [], userTurn: null, count: 0 };
+  return { bubble: null, userTurn: null, count: 0 };
 }
 function clearTranscript() {
   transcriptEl.innerHTML = '';
@@ -639,156 +519,12 @@ function addSay(text, cls) {
   state.view.bubble.textContent = state.view.bubble.dataset.text;
   scrollDown(false);
 }
-function markThinking() {
-  if (state.view.bubble) {
-    state.view.bubble.classList.add('think');
-    state.view.bubble = null;
-  }
-}
 function markFinal() {
   if (state.view.bubble && state.view.bubble.dataset.text) {
     state.view.bubble.classList.remove('think');
     state.view.bubble.classList.add('final');
     state.view.bubble = null;
   }
-}
-function addTool(name, args) {
-  markThinking();
-  const box = el('details', 'tool running');
-  const summary = el('summary');
-  summary.appendChild(el('span', 'dot'));
-  summary.appendChild(el('span', 'name', name));
-  const argText = typeof args === 'string' ? args : JSON.stringify(args || {});
-  summary.appendChild(el('span', 'args', shorten(argText, 110)));
-  summary.appendChild(el('span', 'chev', '›'));
-  box.appendChild(summary);
-  const body = el('div', 'tool-body');
-  const inputSection = el('div', 'tool-section');
-  inputSection.appendChild(el('div', 'lbl', 'input'));
-  inputSection.appendChild(el('pre', '', argText));
-  body.appendChild(inputSection);
-  const outSection = el('div', 'tool-section out');
-  outSection.appendChild(el('div', 'lbl', 'output'));
-  const outPre = el('pre', '', 'running…');
-  outSection.appendChild(outPre);
-  body.appendChild(outSection);
-  box.appendChild(body);
-  transcriptEl.appendChild(box);
-  state.view.lastTool = { box, outPre };
-  scrollDown(false);
-  return state.view.lastTool;
-}
-function addToolResult(event) {
-  const node = state.view.lastTool;
-  if (!node) return;
-  node.box.classList.remove('running');
-  node.box.classList.add(event.ok ? 'ok' : 'bad');
-  node.outPre.textContent = event.output || '(no output)';
-  if (event.ok && event.name !== 'read_file') node.box.open = false;
-  if (!event.ok) node.box.open = true;
-  scrollDown(false);
-}
-function addRoundDivider(text) {
-  markThinking();
-  transcriptEl.appendChild(el('div', 'round', text));
-  scrollDown(false);
-}
-function addPlan(text) {
-  markThinking();
-  const card = el('div', 'plan-card');
-  card.appendChild(el('span', 'lbl', 'Plan'));
-  card.appendChild(document.createTextNode(text || '(no plan produced)'));
-  transcriptEl.appendChild(card);
-  scrollDown(false);
-}
-function renderTodos(items) {
-  markThinking();
-  if (!state.view.todos) {
-    const card = el('div', 'todo-card');
-    card.appendChild(el('div', 'head', 'Plan'));
-    const list = el('ul');
-    card.appendChild(list);
-    transcriptEl.appendChild(card);
-    state.view.todos = { card, list };
-  }
-  const { card, list } = state.view.todos;
-  list.innerHTML = '';
-  let done = 0;
-  for (const item of items) {
-    if (item.status === 'done') done += 1;
-    const li = el('li', item.status);
-    li.appendChild(el('span', 'box', item.status === 'done' ? '✓' : ''));
-    const text = el('span', '', item.text);
-    li.appendChild(text);
-    if (item.note) li.appendChild(el('span', 'note', item.note));
-    list.appendChild(li);
-  }
-  const head = card.querySelector('.head');
-  head.textContent = `Plan · ${done}/${items.length} done`;
-  scrollDown(false);
-}
-function addCritic(event) {
-  markThinking();
-  const card = el('div', 'critic ' + (event.verdict === 'approve' ? 'approve' : 'changes'));
-  card.appendChild(el('div', 'head', event.verdict === 'approve' ? 'Critic · approved' : 'Critic · changes requested'));
-  if (event.summary) card.appendChild(el('div', '', event.summary));
-  if (event.defects && event.defects.length) {
-    const ul = el('ul');
-    for (const d of event.defects) {
-      const li = el('li');
-      li.appendChild(document.createTextNode(d.what || 'defect'));
-      if (d.where) {
-        li.appendChild(document.createTextNode(' '));
-        li.appendChild(el('span', 'defect-where', '(' + d.where + ')'));
-      }
-      if (d.required_change) li.appendChild(document.createTextNode(' → ' + d.required_change));
-      ul.appendChild(li);
-    }
-    card.appendChild(ul);
-  }
-  transcriptEl.appendChild(card);
-  scrollDown(false);
-}
-function addVerifier(event) {
-  markThinking();
-  const card = el('div', 'critic ' + (event.verdict === 'approve' ? 'approve' : 'changes'));
-  card.appendChild(el('div', 'head', event.verdict === 'approve' ? 'Verifier · claims match the record' : 'Verifier · unverified claims'));
-  if (event.summary) card.appendChild(el('div', '', event.summary));
-  if (event.claims && event.claims.length) {
-    const ul = el('ul');
-    for (const c of event.claims.slice(0, 6)) {
-      ul.appendChild(el('li', '', (c.what || c.claim || 'claim') + (c.where ? ' (' + c.where + ')' : '')));
-    }
-    card.appendChild(ul);
-  }
-  transcriptEl.appendChild(card);
-  scrollDown(false);
-}
-function addSummary(text) {
-  const card = el('div', 'summary-card');
-  card.appendChild(el('span', 'lbl', 'Summary'));
-  card.appendChild(document.createTextNode(text));
-  transcriptEl.appendChild(card);
-  scrollDown(false);
-}
-function renderDeliverable(payload) {
-  markThinking();
-  const status = payload.status || 'delivered';
-  const card = el('div', 'deliverable ' + (status === 'delivered' ? 'ok' : status === 'failed' ? 'bad' : 'warn'));
-  card.appendChild(el('div', 'head', (payload.title || 'Deliverable') + ' · ' + status.replace(/_/g, ' ')));
-  if (payload.gaps && payload.gaps.length) {
-    const ul = el('ul');
-    for (const gap of payload.gaps) ul.appendChild(el('li', '', gap));
-    card.appendChild(ul);
-  }
-  const body = payload.deliverable || {};
-  if (body.brief) card.appendChild(el('div', 'brief', body.brief));
-  const details = el('details');
-  details.appendChild(el('summary', '', 'deliverable'));
-  details.appendChild(el('pre', '', JSON.stringify(body, null, 2)));
-  card.appendChild(details);
-  transcriptEl.appendChild(card);
-  scrollDown(false);
 }
 
 function addNotice(text, kind) {
@@ -803,53 +539,12 @@ function renderEvent(event) {
       state.currentId = event.run_id;
       state.activeRun = event.run_id;
       break;
-    case 'product':
-      addNotice(event.title + ': ' + (event.deliverable || ''), 'info');
-      break;
-    case 'deliverable':
-      renderDeliverable(event);
-      break;
-    case 'mode':
-    case 'status':
-    case 'ping':
-      break;
-    case 'plan':
-      addPlan(event.text);
-      break;
-    case 'todos':
-      renderTodos(event.items || []);
-      break;
-    case 'round':
-      addRoundDivider(`Round ${event.index} · ${event.phase}`);
-      break;
     case 'text':
-      addSay(event.delta || '', 'say');
-      break;
-    case 'tool_start':
-      addTool(event.name, event.args);
-      break;
-    case 'tool_result':
-      addToolResult(event);
-      break;
-    case 'critic':
-      addCritic(event);
-      break;
-    case 'verifier':
-      addVerifier(event);
-      break;
-    case 'compact':
-      addNotice(event.text, 'info');
-      break;
-    case 'notice':
-      addNotice(event.text);
-      break;
-    case 'error':
-      addNotice('⚠ ' + (event.message || 'error'));
+      addSay(event.delta || '');
       break;
     case 'meta':
       markFinal();
       showRunHeader(event);
-      if (event.summary) addSummary(event.summary);
       break;
     case 'report':
       markFinal();
@@ -859,9 +554,8 @@ function renderEvent(event) {
       break;
     case 'done':
       markFinal();
-      if (!state.view.bubble && !transcriptEl.querySelector('.say')) addSay('(no reply)', 'say');
       state.activeRun = null;
-      showRunHeader({ id: state.currentId, status: event.status || 'finished', mode: state.mode, models: modeModels() });
+      showRunHeader({ id: state.currentId, status: event.status || 'finished' });
       break;
     default:
       break;
@@ -873,36 +567,10 @@ async function loadConfig() {
     const res = await fetch('/api/config');
     const cfg = await res.json();
     state.config = cfg;
-    if (!cfg.multi_available) {
-      state.mode = 'single';
-      $('modeMulti').disabled = true;
-      $('modeMulti').title = 'This provider has no native tool calls';
-    }
-    setMode(state.mode, true);
-    $('providerChip').textContent = cfg.provider;
-    $('providerChip').className = 'chip ' + (cfg.provider === 'stub' ? 'stub' : 'live');
-    const suffix = cfg.fallback_provider ? ' + ' + cfg.fallback_provider : '';
-    $('sideProvider').textContent = cfg.provider === 'stub'
-      ? 'stub mode · no model key'
-      : cfg.provider + suffix + ' · ' + shortModel(cfg.models.single.executor);
-    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools · ${cfg.critic_rounds} review rounds`;
-    $('sideModels').textContent = cfg.multi_available ? 'multi-model ready' : 'single model';
+    $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools`;
   } catch (err) {
     $('subtitle').textContent = 'server unreachable';
-    $('providerChip').textContent = 'offline';
   }
-}
-function setMode(mode, silent) {
-  state.mode = mode;
-  localStorage.setItem('xen.mode', mode);
-  $('modeMulti').classList.toggle('active', mode === 'multi');
-  $('modeSingle').classList.toggle('active', mode === 'single');
-  const cfg = state.config;
-  if (!cfg) return;
-  const models = mode === 'multi' ? cfg.models.multi : cfg.models.single;
-  $('modeModels').textContent = mode === 'multi'
-    ? `${shortModel(models.executor)} · critic ${shortModel(models.critic)}`
-    : shortModel(models.executor);
 }
 async function loadRuns() {
   try {
@@ -928,12 +596,10 @@ function renderRuns() {
     item.appendChild(el('span', 'ri-dot ' + (run.status || '')));
     const main = el('span', 'ri-main');
     main.appendChild(el('span', 'ri-title', run.task || run.id));
+    if (run.preview) main.appendChild(el('span', 'ri-preview', run.preview));
     const bits = [];
-    if (run.mode === 'multi') bits.push(`${run.rounds || 0} round${run.rounds === 1 ? '' : 's'}`);
     if (run.status && run.status !== 'finished') bits.push(run.status);
     bits.push(relTime(run.started_at));
-    if (run.product) bits.push(run.product);
-    if (run.degraded) bits.push('degraded');
     main.appendChild(el('span', 'ri-meta', bits.join(' · ')));
     item.appendChild(main);
     item.onclick = () => openRun(run.id);
@@ -963,24 +629,22 @@ async function openRun(id) {
   clearTranscript();
   syncPills();
   renderRuns();
-  showRunHeader({ id, status: 'running', mode: 'single' });
+  showRunHeader({ id, status: 'running' });
   try {
+    const metaRes = await fetch('/api/runs/' + id);
+    const payload = metaRes.ok ? await metaRes.json() : {};
+    const run = payload.run || {};
+    if (run.task) addUserTurn(run.task);
     const data = await fetchEvents(id);
     for (const event of data.events || []) renderEvent(event);
-    const metaRes = await fetch('/api/runs/' + id);
     if (metaRes.ok) {
-      const payload = await metaRes.json();
-      const run = payload.run || {};
       showRunHeader({
         id: run.id,
         status: run.status,
-        mode: run.mode,
-        models: run.models,
         duration: run.duration,
         turns: (run.steps || []).filter((s) => s.kind === 'text').length,
         usage: run.usage,
       });
-      if (run.product) renderDeliverable(run.product);
     }
     rhReport.hidden = false;
     rhReport.href = '/report/' + id;
@@ -1033,7 +697,7 @@ async function sendMessage(text) {
   state.currentId = null;
   state.activeRun = null;
   addUserTurn(message);
-  showRunHeader({ status: 'running', mode: state.mode, models: modeModels(), turns: 0, duration: 0 });
+  showRunHeader({ status: 'running', turns: 0, duration: 0 });
   rhReport.hidden = true;
   inputEl.value = '';
   inputEl.style.height = 'auto';
@@ -1042,7 +706,7 @@ async function sendMessage(text) {
     const url = state.product ? '/api/products/' + state.product : '/api/chat';
     const body = state.product
       ? { request: message, session_id: sessionId }
-      : { message, session_id: sessionId, mode: state.mode };
+      : { message, session_id: sessionId };
     const outcome = await streamRun(url, body, renderEvent);
     if (!outcome.finished) {
       addNotice(
@@ -1148,12 +812,6 @@ async function streamRun(url, body, onEvent) {
   return { finished: track.finished, error: error };
 }
 
-function modeModels() {
-  const cfg = state.config;
-  if (!cfg) return {};
-  return state.mode === 'multi' ? cfg.models.multi : cfg.models.single;
-}
-
 function openNav() { document.body.classList.add('nav-open'); }
 function closeNav() { document.body.classList.remove('nav-open'); }
 
@@ -1170,8 +828,7 @@ $('newRun').onclick = () => {
   renderRuns();
   inputEl.focus();
 };
-$('modeMulti').onclick = () => setMode('multi');
-$('modeSingle').onclick = () => setMode('single');
+$('sideClose').onclick = closeNav;
 $('runFilter').addEventListener('input', (e) => { state.filter = e.target.value.trim(); renderRuns(); });
 $('productClear').onclick = () => selectProduct('');
 stopEl.onclick = cancelRun;
@@ -1202,7 +859,7 @@ if (window.visualViewport) {
   sync();
 }
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 async function checkVersion() {
   try {

@@ -39,23 +39,11 @@ def render_markdown(record: RunRecord) -> str:
     lines.append("")
     turns = sum(1 for s in record.steps if s.kind == "text")
     status_line = f"**Status.** {record.status} · **Turns.** {turns} · **Time.** {_fmt_duration(record.duration())}"
-    if record.mode != "multi":
-        status_line = (
-            f"**Status.** {record.status} · **Model.** {record.provider}/{record.model} · "
-            f"**Turns.** {turns} · **Time.** {_fmt_duration(record.duration())}"
-        )
     tokens = _tokens_line(record)
     if tokens:
         status_line += f" · {tokens}"
     lines.append(status_line)
     lines.append("")
-    if record.mode == "multi":
-        models = record.models or {}
-        lines.append(
-            f"**Mode.** multi-model · planner `{models.get('planner', '?')}` · "
-            f"executor `{models.get('executor', '?')}` · critic `{models.get('critic', '?')}`"
-        )
-        lines.append("")
     if record.degraded:
         lines.append(
             "> **Degraded run.** The model allowance ran out mid-run, so the team fell back to "
