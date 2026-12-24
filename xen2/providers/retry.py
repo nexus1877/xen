@@ -92,6 +92,24 @@ def used_fallback(provider: Provider) -> bool:
     return False
 
 
+async def _first_event(stream: AsyncIterator[StreamEvent], timeout: float, label: str):
+    iterator = stream.__aiter__()
+    if timeout <= 0:
+        async for event in iterator:
+            yield event
+        return
+    try:
+        first = await asyncio.wait_for(iterator.__anext__(), timeout=timeout)
+    except StopAsyncIteration:
+        return
+    except asyncio.TimeoutError:
+        yield StreamEvent.fail(f"timed out after {timeout:.0f}s waiting for the first token from {label}")
+        return
+    yield first
+    async for event in iterator:
+        yield event
+
+
 class RetryingProvider(Provider):
     def __init__(
         self,
@@ -100,8 +118,10 @@ class RetryingProvider(Provider):
         base_delay: float = 0.8,
         should_stop: Callable[[], bool] | None = None,
         sleep: Callable[[float], Any] | None = None,
+        first_token_timeout: float = 0.0,
     ):
         self.inner = inner
+        self.first_token_timeout = max(0.0, float(first_token_timeout))
         self.attempts = max(1, int(attempts))
         self.base_delay = max(0.0, float(base_delay))
         self.should_stop = should_stop
@@ -134,8 +154,11 @@ class RetryingProvider(Provider):
             self.last_attempts = attempt
             emitted = False
             failed: str | None = None
-            async for event in self.inner.stream(
-                messages, tools, temperature=temperature, max_tokens=max_tokens
+            guard = 0.0 if isinstance(self.inner, FallbackProvider) else self.first_token_timeout
+            async for event in _first_event(
+                self.inner.stream(messages, tools, temperature=temperature, max_tokens=max_tokens),
+                guard,
+                self.name,
             ):
                 if event.kind == "error":
                     failed = event.error
@@ -159,8 +182,9 @@ class RetryingProvider(Provider):
 
 
 class FallbackProvider(Provider):
-    def __init__(self, primary: Provider, secondary: Provider):
+    def __init__(self, primary: Provider, secondary: Provider, first_token_timeout: float = 0.0):
         self.primary = primary
+        self.first_token_timeout = max(0.0, float(first_token_timeout))
         self.secondary = secondary
         self.name = primary.name
         self.model = primary.model
@@ -188,8 +212,10 @@ class FallbackProvider(Provider):
     ) -> AsyncIterator[StreamEvent]:
         emitted = False
         failed = ""
-        async for event in self.primary.stream(
-            messages, tools, temperature=temperature, max_tokens=max_tokens
+        async for event in _first_event(
+            self.primary.stream(messages, tools, temperature=temperature, max_tokens=max_tokens),
+            self.first_token_timeout,
+            self.primary.name,
         ):
             if event.kind == "error":
                 failed = event.error
