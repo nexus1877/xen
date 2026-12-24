@@ -173,14 +173,53 @@ def test_text_tool_protocol_runs_end_to_end(settings):
     assert record.open_issues == []
 
 
-def test_provider_without_credentials_reports_instead_of_hanging(settings):
+def test_provider_without_credentials_reports_instead_of_hanging(settings, caplog):
     from xen2.providers.cloudflare import CloudflareProvider
+    from xen2.providers.retry import failure_message
 
     skills = SkillRegistry([ROOT / "xen2" / "skills"])
     agent = Agent(CloudflareProvider("", "", "model"), build_registry(), skills, settings)
-    record = asyncio.run(agent.run("hello"))
+    with caplog.at_level("WARNING"):
+        record = asyncio.run(agent.run("hello"))
     assert record.status == "error"
-    assert "CLOUDFLARE_ACCOUNT_ID" in record.steps[-1].detail
+    detail = record.steps[-1].detail
+    assert detail == failure_message([Message("user", "hello")])
+    assert "cloudflare" not in detail.lower()
+    assert "CLOUDFLARE_ACCOUNT_ID" in caplog.text, "the raw reason belongs in the server log"
+
+
+def test_a_failed_run_answers_with_a_plain_line(settings):
+    from xen2.providers.base import StreamEvent
+    from xen2.providers.retry import failure_message
+
+    class _BrokenProvider(Provider):
+        name = "broken-provider"
+        model = "broken-model"
+        supports_tools = False
+        offline = False
+
+        async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+            yield StreamEvent.fail("HTTP 429 from https://example.invalid/v1/chat: quota for model broken-model")
+
+        async def aclose(self):
+            return None
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = Agent(_BrokenProvider(), build_registry(), skills, settings)
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    record = asyncio.run(agent.run("اهلا", emit=emit))
+    said = "".join(e.get("delta", "") for e in events if e.get("type") == "text")
+    assert said == failure_message([Message("user", "اهلا")])
+    assert record.status == "error"
+    payload = json.dumps(events, ensure_ascii=False).lower()
+    assert "broken-provider" not in payload
+    assert "broken-model" not in payload
+    assert "429" not in payload
+    assert "http" not in payload
 
 
 def test_apply_patch_edits_a_file(settings):

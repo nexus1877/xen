@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any, Awaitable, Callable
 
@@ -18,12 +19,14 @@ from .protocol import (
     strip_control_tokens,
 )
 from .providers.base import Message, Provider, ToolCall
-from .providers.retry import used_fallback
+from .providers.retry import failure_message, used_fallback
 from .runrecord import RunRecord
 from .skills import SkillRegistry
 from .tools import ToolContext, ToolRegistry, ToolResult
 
 Emit = Callable[[dict], Awaitable[None]]
+
+log = logging.getLogger(__name__)
 
 TOOL_FENCE_RE = re.compile(r"```(?:tool)\s*.*?```", re.DOTALL)
 
@@ -180,8 +183,15 @@ async def quick_reply(
         record.degraded = True
         record.notes.append("the run continued on the fallback provider")
     if error:
-        record.add_step("error", detail=error, ok=False)
-        await emit({"type": "error", "message": error})
+        log.warning("quick reply failed: %s", error)
+        line = failure_message(messages)
+        if not text:
+            record.add_step("text", detail=line)
+            record.final_text = line
+            record.summary = line
+            await emit({"type": "text", "delta": line})
+        record.add_step("error", detail=line, ok=False)
+        await emit({"type": "error", "message": line})
     record.finish("error" if error and not text else "finished")
     await emit({"type": "meta", **record.meta()})
     await emit({"type": "report", "run_id": record.id, "status": record.status})
@@ -427,7 +437,7 @@ class Agent:
             conversation.extend(history or [])
             conversation.append(Message("user", task))
 
-        await emit({"type": "status", "text": f"{self.provider.name}/{self.provider.model}"})
+        await emit({"type": "status", "text": "working"})
         error = ""
         last_text = ""
         ledger: list[str] = []
@@ -508,8 +518,14 @@ class Agent:
                 await emit({"type": "notice", "text": notice})
 
             if error:
-                record.add_step("error", detail=error, ok=False)
-                await emit({"type": "error", "message": error})
+                log.warning("run %s failed: %s", record.id, error)
+                line = failure_message(conversation)
+                if not last_text:
+                    last_text = line
+                    record.add_step("text", detail=line)
+                    await emit({"type": "text", "delta": line})
+                record.add_step("error", detail=line, ok=False)
+                await emit({"type": "error", "message": line})
                 break
 
             conversation.append(Message("assistant", text, calls))

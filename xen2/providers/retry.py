@@ -63,20 +63,32 @@ TRANSIENT_MARKERS = (
 
 FALLBACK_CLASSES = {"quota", "transient", "auth", "model", "other"}
 
+FAILED = {
+    "ar": "حصلت مشكلة مؤقتة عندي ومش قادر أرد دلوقتي. جرّب تاني بعد شوية.",
+    "en": "Something went wrong on my side and I can't answer right now. Try again in a moment.",
+}
+
 STILL_WORKING = {
     "ar": "لسه بشتغل على ده، محتاج شوية وقت كمان. اسألني تاني بعد لحظة.",
     "en": "Still working on this and it needs a bit more time. Ask me again in a moment.",
 }
 
 
-def still_working_message(messages: list[Message]) -> str:
+def user_prefers_arabic(messages: list[Message]) -> bool:
     for message in reversed(messages or []):
         if getattr(message, "role", "") == "user":
             text = getattr(message, "content", "") or ""
-            if any("\u0600" <= ch <= "\u06ff" for ch in text):
-                return STILL_WORKING["ar"]
-            return STILL_WORKING["en"]
-    return STILL_WORKING["en"]
+            return any("\u0600" <= ch <= "\u06ff" for ch in text)
+    return False
+
+
+def still_working_message(messages: list[Message]) -> str:
+    return STILL_WORKING["ar" if user_prefers_arabic(messages) else "en"]
+
+
+def failure_message(messages: list[Message]) -> str:
+    """A line the user can read; provider detail never goes past this."""
+    return FAILED["ar" if user_prefers_arabic(messages) else "en"]
 
 
 def classify(error: str) -> str:

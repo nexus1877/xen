@@ -292,7 +292,6 @@ class RunRecord:
             "task": self.task,
             "status": self.status,
             "mode": self.mode,
-            "models": self.models or {"executor": self.model},
             "duration": self.duration(),
             "turns": sum(1 for step in self.steps if step.kind == "text"),
             "commands": len(self.commands),

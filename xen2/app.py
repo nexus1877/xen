@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from datetime import datetime, timezone
@@ -20,11 +21,14 @@ from .products import catalog as product_catalog
 from .products import get as get_product
 from .providers import build_provider
 from .providers.base import Message
+from .providers.retry import failure_message
 from .report import render_html, render_markdown
 from .skills import SkillRegistry
 from .team import TeamAgent
 from .tools import build_registry
 from .tools.kb import KnowledgeBase
+
+log = logging.getLogger(__name__)
 
 settings: Settings = load_settings()
 skills = SkillRegistry([*settings.extra_skill_dirs, settings.skills_dir])
@@ -403,8 +407,11 @@ async def _run_session(state: RunState, history: list[Message], budget: Budget, 
                 state.status = "cancelled"
                 raise
             except Exception as exc:
+                log.warning("run %s crashed: %s: %s", state.id, type(exc).__name__, exc)
                 state.status = "error"
-                state.error = f"{type(exc).__name__}: {exc}"
+                state.error = failure_message([Message("user", state.task)])
+                if not any(event.get("type") == "text" for event in state.events):
+                    state.publish({"type": "text", "delta": state.error})
                 state.publish({"type": "error", "message": state.error})
                 state.publish({"type": "done", "status": "error"})
             finally:
