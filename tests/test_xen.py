@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
 
 from xen2.agent import Agent, parse_text_tool_calls
 from xen2.config import load_settings
-from xen2.providers.base import Message
+from xen2.providers.base import Message, Provider, StreamEvent
 from xen2.providers.stub import StubProvider
 from xen2.report import render_markdown
 from xen2.skills import SkillRegistry
@@ -352,6 +353,85 @@ def test_work_request_still_plans(settings):
 
     assert record.rounds and record.rounds[0]["plan"]
     assert "plan" in [event["type"] for event in events]
+
+
+class _HangingProvider(Provider):
+    name = "hang"
+    model = "hang-model"
+    supports_tools = False
+    offline = False
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        await asyncio.sleep(30)
+        yield StreamEvent.say("too late")
+
+    async def aclose(self):
+        return None
+
+
+class _ChattyProvider(Provider):
+    name = "chatty"
+    model = "chatty-model"
+    supports_tools = False
+    offline = False
+
+    def __init__(self, gap: float = 0.0):
+        self.gap = gap
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        yield StreamEvent.say("first")
+        if self.gap:
+            await asyncio.sleep(self.gap)
+        yield StreamEvent.say("second")
+
+    async def aclose(self):
+        return None
+
+
+def _collect_events(provider, timeout=5.0):
+    async def run():
+        events = []
+        async for event in provider.stream([Message("user", "hi")], None):
+            events.append(event)
+        return events
+
+    return asyncio.run(asyncio.wait_for(run(), timeout=timeout))
+
+
+def test_a_hanging_primary_hands_over_to_the_fallback():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(_HangingProvider(), _ChattyProvider(), first_token_timeout=0.2)
+    started = time.monotonic()
+    events = _collect_events(provider)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3.0, f"the fallback waited {elapsed:.1f}s instead of the deadline"
+    assert provider.used_fallback is True
+    assert "".join(e.text for e in events if e.kind == "text") == "firstsecond"
+    assert any("timed out" in e.text for e in events if e.kind == "notice")
+
+
+def test_the_deadline_only_covers_the_first_token():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(_ChattyProvider(gap=0.4), _HangingProvider(), first_token_timeout=0.2)
+    events = _collect_events(provider)
+
+    assert "".join(e.text for e in events if e.kind == "text") == "firstsecond"
+    assert provider.used_fallback is False
+
+
+def test_a_plain_provider_gets_the_same_deadline():
+    from xen2.providers.retry import RetryingProvider
+
+    provider = RetryingProvider(_HangingProvider(), attempts=1, first_token_timeout=0.2)
+    started = time.monotonic()
+    events = _collect_events(provider)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3.0
+    assert any(e.kind == "error" and "timed out" in e.error for e in events)
 
 
 def test_preamble_and_identity_lead_every_prompt():

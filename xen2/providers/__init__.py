@@ -92,4 +92,4 @@ def _with_fallback(settings: Settings, provider: Provider, name: str, role: str)
         secondary = _raw_provider(settings, name, role, model=settings.fallback_model)
     if secondary is None:
         return provider
-    return FallbackProvider(provider, secondary)
+    return FallbackProvider(provider, secondary, first_token_timeout=settings.first_token_timeout)
