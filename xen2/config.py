@@ -64,6 +64,7 @@ class Settings:
 
     provider_retries: int = 2
     first_token_timeout: float = 45.0
+    fallback_first_token_timeout: float = 25.0
     retry_base_delay: float = 0.8
     fallback_model: str = ""
     fallback_provider: str = ""
@@ -251,6 +252,7 @@ def load_settings(**overrides) -> Settings:
         compact_tool_chars=_int("XEN_COMPACT_TOOL_CHARS", 600),
         provider_retries=_int("XEN_PROVIDER_RETRIES", 2),
         first_token_timeout=_float("XEN_FIRST_TOKEN_TIMEOUT", 45.0),
+        fallback_first_token_timeout=_float("XEN_FALLBACK_FIRST_TOKEN_TIMEOUT", 25.0),
         retry_base_delay=_float("XEN_RETRY_BASE_DELAY", 0.8),
         fallback_model=_env("XEN_FALLBACK_MODEL"),
         fallback_provider=_env("XEN_FALLBACK_PROVIDER"),
