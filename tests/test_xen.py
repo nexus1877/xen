@@ -434,6 +434,60 @@ def test_a_plain_provider_gets_the_same_deadline():
     assert any(e.kind == "error" and "timed out" in e.error for e in events)
 
 
+class _SlowFallbackProvider(Provider):
+    name = "slow"
+    model = "slow-model"
+    supports_tools = False
+    offline = False
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        await asyncio.sleep(30)
+        yield StreamEvent.say("too late")
+
+    async def aclose(self):
+        return None
+
+
+def test_a_hanging_fallback_answers_short_instead_of_waiting():
+    from xen2.providers.retry import FallbackProvider, still_working_message
+
+    provider = FallbackProvider(
+        _HangingProvider(),
+        _SlowFallbackProvider(),
+        first_token_timeout=0.2,
+        fallback_first_token_timeout=0.2,
+    )
+    started = time.monotonic()
+    events = _collect_events(provider)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3.0, f"the fallback waited {elapsed:.1f}s instead of its own deadline"
+    text = "".join(e.text for e in events if e.kind == "text")
+    assert text == still_working_message([Message("user", "hi")])
+    assert not any(e.kind == "error" for e in events)
+
+
+def test_the_still_working_line_follows_the_user_language():
+    from xen2.providers.retry import still_working_message
+
+    assert still_working_message([Message("user", "اهلا")]).startswith("لسه")
+    assert still_working_message([Message("user", "hello there")]).startswith("Still working")
+
+
+def test_a_working_fallback_is_not_cut_short():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(
+        _HangingProvider(),
+        _ChattyProvider(gap=0.3),
+        first_token_timeout=0.2,
+        fallback_first_token_timeout=5.0,
+    )
+    events = _collect_events(provider)
+
+    assert "".join(e.text for e in events if e.kind == "text") == "firstsecond"
+
+
 def test_preamble_and_identity_lead_every_prompt():
     from xen2.prompt import IDENTITY, LEAD, PREAMBLE, QUICK_PROMPT, render_system_prompt
     from xen2.products.definitions import PRODUCTS

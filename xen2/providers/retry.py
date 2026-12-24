@@ -63,6 +63,21 @@ TRANSIENT_MARKERS = (
 
 FALLBACK_CLASSES = {"quota", "transient", "auth", "model", "other"}
 
+STILL_WORKING = {
+    "ar": "لسه بشتغل على ده، محتاج شوية وقت كمان. اسألني تاني بعد لحظة.",
+    "en": "Still working on this and it needs a bit more time. Ask me again in a moment.",
+}
+
+
+def still_working_message(messages: list[Message]) -> str:
+    for message in reversed(messages or []):
+        if getattr(message, "role", "") == "user":
+            text = getattr(message, "content", "") or ""
+            if any("\u0600" <= ch <= "\u06ff" for ch in text):
+                return STILL_WORKING["ar"]
+            return STILL_WORKING["en"]
+    return STILL_WORKING["en"]
+
 
 def classify(error: str) -> str:
     text = (error or "").lower()
@@ -182,9 +197,16 @@ class RetryingProvider(Provider):
 
 
 class FallbackProvider(Provider):
-    def __init__(self, primary: Provider, secondary: Provider, first_token_timeout: float = 0.0):
+    def __init__(
+        self,
+        primary: Provider,
+        secondary: Provider,
+        first_token_timeout: float = 0.0,
+        fallback_first_token_timeout: float = 0.0,
+    ):
         self.primary = primary
         self.first_token_timeout = max(0.0, float(first_token_timeout))
+        self.fallback_first_token_timeout = max(0.0, float(fallback_first_token_timeout))
         self.secondary = secondary
         self.name = primary.name
         self.model = primary.model
@@ -246,7 +268,45 @@ class FallbackProvider(Provider):
         self.used_fallback = True
         self.model = self.secondary.model
         self.supports_tools = self.secondary.supports_tools
-        async for event in self.secondary.stream(
+        async for event in self._secondary_events(
             messages, tools, temperature=temperature, max_tokens=max_tokens
         ):
+            yield event
+
+    async def _secondary_events(
+        self,
+        messages: list[Message],
+        tools: list[dict[str, Any]] | None,
+        *,
+        temperature: float,
+        max_tokens: int,
+    ) -> AsyncIterator[StreamEvent]:
+        stream = self.secondary.stream(
+            messages, tools, temperature=temperature, max_tokens=max_tokens
+        )
+        iterator = stream.__aiter__()
+        timeout = self.fallback_first_token_timeout
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            remaining = deadline - loop.time()
+            if timeout > 0 and remaining <= 0:
+                yield StreamEvent.say(still_working_message(messages))
+                return
+            try:
+                event = await asyncio.wait_for(
+                    iterator.__anext__(), timeout=remaining if timeout > 0 else None
+                )
+            except StopAsyncIteration:
+                return
+            except asyncio.TimeoutError:
+                yield StreamEvent.say(still_working_message(messages))
+                return
+            if event.kind == "error":
+                yield event
+                return
+            yield event
+            if event.kind in {"text", "tool_call"}:
+                break
+        async for event in iterator:
             yield event
