@@ -105,12 +105,30 @@ CONVERSATION_OPENERS_AR = (
     "صباح النور", "مساء النور", "ازيك", "إزيك", "ازايك", "عامل ايه", "عامل إيه", "اخبارك",
     "أخبارك", "ايه الاخبار", "إيه الأخبار", "شكرا", "شكراً", "تسلم", "تسلمي", "تمام", "ماشي",
     "اوكي", "أوكي", "يا قلبي", "حبيبي", "ايه ياض",
+    "بتعمل ايه", "بتعمل إيه", "بتشتغل ايه", "بتعرف تعمل ايه", "تقدر تعمل ايه",
+    "بتساعد في ايه", "انت بتعمل", "إنت بتعمل", "هو انت", "هو إنت",
 )
 
 CONVERSATION_OPENERS_EN = (
     "hi", "hello", "hey", "ok", "okay", "thanks", "thank you", "good morning", "good evening",
     "good night", "how are you", "how is it going", "what can you do", "who are you",
 )
+
+
+def _arabic_words(text: str) -> set[str]:
+    return {word for word in re.split(r"[^\u0600-\u06ff]+", text or "") if word}
+
+
+def _asks_for_work_in_arabic(text: str) -> bool:
+    """An Arabic work word as a word, not as a fragment of a longer one."""
+    words = _arabic_words(text)
+    if not words:
+        return False
+    for work in WORK_WORDS_AR:
+        for prefix in ("", "ال", "و", "ف", "ب", "ل"):
+            if prefix + work in words:
+                return True
+    return False
 
 
 def _has_opener(text: str) -> bool:
@@ -130,13 +148,13 @@ def is_conversational(task: str) -> bool:
         return True
     if any(mark in text for mark in WORK_MARKS):
         return False
-    if set(re.findall(r"[a-z0-9_]+", text)) & WORK_WORDS_EN:
+    if _asks_for_work_in_arabic(text):
         return False
-    if any(word in text for word in WORK_WORDS_AR):
+    if not re.search("[\u0600-\u06ff]", text) and set(re.findall(r"[a-z0-9_]+", text)) & WORK_WORDS_EN:
         return False
     if _has_opener(text):
         return True
-    return len(text) <= 90 and text.rstrip().endswith("?")
+    return len(text) <= 90 and text.rstrip().endswith(("?", "\u061f"))
 
 
 async def quick_reply(
@@ -186,7 +204,7 @@ async def quick_reply(
         record.add_usage(usage, role="executor")
     if used_fallback(provider):
         record.degraded = True
-        record.notes.append("the run continued on the fallback provider")
+        record.notes.append("the run continued on the backup route")
 
     # Nothing reaches the page until it is known to be an answer: no tool
     # syntax, no scratchpad, no repeat, and written in the user's script.
@@ -608,8 +626,8 @@ class Agent:
 
         if used_fallback(self.provider):
             record.degraded = True
-            if "the run continued on the fallback provider" not in record.notes:
-                record.notes.append("the run continued on the fallback provider")
+            if "the run continued on the backup route" not in record.notes:
+                record.notes.append("the run continued on the backup route")
         self.last_messages = conversation
         self.last_notes = dict(ctx.notes)
         record.final_text = last_text

@@ -448,7 +448,9 @@ def test_a_hanging_primary_hands_over_to_the_fallback():
     assert elapsed < 3.0, f"the fallback waited {elapsed:.1f}s instead of the deadline"
     assert provider.used_fallback is True
     assert "".join(e.text for e in events if e.kind == "text") == "firstsecond"
-    assert any("timed out" in e.text for e in events if e.kind == "notice")
+    notices = [e.text for e in events if e.kind == "notice"]
+    assert notices, "the switch to the backup route is announced"
+    assert all("hang" not in text and "chatty" not in text for text in notices)
 
 
 def test_the_deadline_only_covers_the_first_token():
@@ -1399,3 +1401,28 @@ def test_inline_tool_calls_are_executed_not_printed(settings):
     assert len(calls) == 1
     assert calls[0].name == "run_shell"
     assert calls[0].arguments == {"command": "echo hi"}
+
+
+def test_a_short_arabic_question_is_a_quick_reply():
+    from xen2.agent import is_conversational
+
+    assert is_conversational("هو انت بتعمل ايه بالظبط؟")
+    assert is_conversational("ايه الفرق بين list و tuple؟")
+    assert is_conversational("إزيك يا سطا؟")
+    assert not is_conversational("اصلح ملف app.py")
+
+
+def test_a_route_notice_names_nothing():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(
+        _HangingProvider(),
+        _ChattyProvider(),
+        first_token_timeout=0.2,
+        fallback_first_token_timeout=5.0,
+    )
+    events = _collect_events(provider)
+    payload = json.dumps([{"text": e.text, "error": e.error} for e in events], ensure_ascii=False).lower()
+
+    assert "hang" not in payload and "chatty" not in payload
+    assert "http" not in payload and "429" not in payload

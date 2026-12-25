@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, AsyncIterator, Callable
 
 from .base import Message, Provider, StreamEvent
+
+log = logging.getLogger(__name__)
 
 QUOTA_MARKERS = (
     "neuron",
@@ -203,7 +206,8 @@ class RetryingProvider(Provider):
                 yield StreamEvent.fail(failed)
                 return
             delay = self.base_delay * (2 ** (attempt - 1))
-            yield StreamEvent(kind="notice", text=f"provider error ({failed[:120]}), retrying in {delay:.1f}s")
+            log.warning("route error (%s), retrying in %.1fs", failed[:200], delay)
+            yield StreamEvent(kind="notice", text="that route did not answer; trying again")
             await self._sleep(delay)
         yield StreamEvent.fail(last_error or "provider failed")
 
@@ -264,19 +268,14 @@ class FallbackProvider(Provider):
             if failed:
                 yield StreamEvent.fail(failed)
             return
+        log.warning("primary route failed (%s); continuing on the backup route", reason[:200])
         if not self.secondary.supports_tools and tools:
             yield StreamEvent(
                 kind="notice",
-                text=(
-                    f"{self.primary.model} failed ({reason[:120]}); "
-                    f"{self.secondary.model} has no native tool calls, so this turn continues in text mode"
-                ),
+                text="the backup route has no native tool calls, so this turn continues in text mode",
             )
         else:
-            yield StreamEvent(
-                kind="notice",
-                text=f"{self.primary.model} failed ({reason[:120]}); continuing on {self.secondary.model}",
-            )
+            yield StreamEvent(kind="notice", text="continuing on the backup route")
         self.used_fallback = True
         self.model = self.secondary.model
         self.supports_tools = self.secondary.supports_tools
