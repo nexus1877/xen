@@ -1451,3 +1451,41 @@ def test_a_short_code_expression_is_answered_fast():
     assert is_conversational("len([1, 2, 3])")
     assert not is_conversational("rm -rf /")
     assert not is_conversational("اصلح ملف app.py")
+
+
+def test_a_plan_failure_does_not_carry_the_reason_to_the_page(settings):
+    from xen2.team import TeamAgent
+
+    class _PlanBreaker(Provider):
+        name = "planner"
+        model = "planner-model"
+        supports_tools = True
+        offline = False
+
+        async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+            yield StreamEvent.fail("HTTP 429 from https://example.invalid/v1: quota for model planner-model")
+
+        async def aclose(self):
+            return None
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = TeamAgent(
+        settings,
+        planner=_PlanBreaker(),
+        executor=_ScriptedProvider(["تم."]),
+        critic=_ScriptedProvider(["{}"]),
+        verifier=_ScriptedProvider(["{}"]),
+        registry=build_registry(),
+        skills=skills,
+    )
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    asyncio.run(agent.run("اكتب سكريبت", emit=emit))
+    plans = [event for event in events if event.get("type") == "plan"]
+    payload = json.dumps(plans, ensure_ascii=False).lower()
+
+    assert plans
+    assert "429" not in payload and "http" not in payload and "planner-model" not in payload

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,8 @@ from .providers.retry import classify
 from .runrecord import RunRecord
 from .skills import SkillRegistry
 from .tools import ToolRegistry
+
+log = logging.getLogger(__name__)
 
 PROMPT_DIR = Path(__file__).resolve().parent / "prompts"
 
@@ -257,13 +260,14 @@ class TeamAgent:
 
         plan, plan_error = await self._plan(task)
         if plan_error:
+            log.warning("planning failed: %s", plan_error[:300])
             if looks_like_quota(plan_error):
                 record.degraded = True
                 record.notes.append("planner skipped: the model allowance is exhausted, running executor only")
             else:
-                record.notes.append(f"planner failed: {plan_error[:300]}")
+                record.notes.append("planner failed; running without a plan")
         record.rounds.append({"index": 0, "plan": plan, "verdict": None, "defects": [], "summary": ""})
-        await emit({"type": "plan", "text": plan, "error": plan_error})
+        await emit({"type": "plan", "text": plan, "error": "planning failed" if plan_error else ""})
 
         feedback = ""
         approved = False
