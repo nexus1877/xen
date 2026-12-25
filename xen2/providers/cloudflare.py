@@ -23,12 +23,14 @@ class CloudflareProvider(Provider):
         model: str = DEFAULT_MODEL,
         base_url: str = "https://api.cloudflare.com/client/v4",
         timeout: float = 180.0,
+        lora: str = "",
     ):
         self.account_id = account_id
         self.api_token = api_token
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.lora = (lora or "").strip()
 
     @property
     def url(self) -> str:
@@ -62,6 +64,8 @@ class CloudflareProvider(Provider):
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
+        if self.lora:
+            payload["lora"] = self.lora
         async for event in stream_chat(self.url, self._headers(), payload, timeout=self.timeout):
             yield event
 
@@ -74,6 +78,8 @@ class CloudflareProvider(Provider):
             "max_tokens": 8,
             "temperature": 0,
         }
+        if self.lora:
+            payload["lora"] = self.lora
         try:
             async with httpx.AsyncClient(timeout=45.0) as client:
                 response = await client.post(self.url, headers=self._headers(), json=payload)
