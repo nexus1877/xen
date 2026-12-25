@@ -1442,3 +1442,12 @@ def test_the_still_working_line_is_not_an_answer(settings):
     assert record.final_text == ""
     assert not [event for event in events if event.get("type") == "text"]
     assert "the full run took it" in " ".join(record.notes)
+
+
+def test_a_short_code_expression_is_answered_fast():
+    from xen2.agent import is_conversational
+
+    assert is_conversational('print("")')
+    assert is_conversational("len([1, 2, 3])")
+    assert not is_conversational("rm -rf /")
+    assert not is_conversational("اصلح ملف app.py")

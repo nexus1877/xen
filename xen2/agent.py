@@ -131,6 +131,17 @@ def _asks_for_work_in_arabic(text: str) -> bool:
     return False
 
 
+CODE_EXPRESSION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\s*\(.*\)\s*[;?]?$")
+
+
+def _looks_like_a_short_code_question(text: str) -> bool:
+    """`print("")` is a question about code, not a job to run."""
+    body = (text or "").strip()
+    if len(body) > 60 or "\n" in body:
+        return False
+    return bool(CODE_EXPRESSION_RE.match(body))
+
+
 def _has_opener(text: str) -> bool:
     if any(opener in text for opener in CONVERSATION_OPENERS_AR):
         return True
@@ -153,6 +164,8 @@ def is_conversational(task: str) -> bool:
     if not re.search("[\u0600-\u06ff]", text) and set(re.findall(r"[a-z0-9_]+", text)) & WORK_WORDS_EN:
         return False
     if _has_opener(text):
+        return True
+    if _looks_like_a_short_code_question(text):
         return True
     return len(text) <= 90 and text.rstrip().endswith(("?", "\u061f"))
 
