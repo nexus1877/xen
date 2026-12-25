@@ -7,6 +7,7 @@ import re
 from typing import Any, Awaitable, Callable
 
 from .budget import Budget
+from .clean import answer_from_finish_call, answers_in_the_same_language, clean_reply
 from .config import Settings
 from .context import ContextWindow, ledger_block
 from .prompt import QUICK_PROMPT, render_system_prompt
@@ -29,6 +30,13 @@ Emit = Callable[[dict], Awaitable[None]]
 log = logging.getLogger(__name__)
 
 TOOL_FENCE_RE = re.compile(r"```(?:tool)\s*.*?```", re.DOTALL)
+
+QUICK_TOOL_NAMES = {
+    "finish", "todo", "todo_update", "load_skill", "find_skill", "note", "list_notes",
+    "run_shell", "run_python", "read_file", "write_file", "edit_file", "apply_patch",
+    "glob_files", "list_dir", "grep_files", "web_search", "http_request", "browse",
+    "tool_call", "function_call",
+}
 
 CONTINUE_NUDGE = (
     "You stopped without finishing. Take the next concrete action with a tool, or call `finish` "
@@ -164,7 +172,6 @@ async def quick_reply(
         ):
             if event.kind == "text":
                 parts.append(event.text)
-                await emit({"type": "text", "delta": event.text})
             elif event.kind == "usage":
                 usage = event.usage
             elif event.kind == "error":
@@ -172,27 +179,32 @@ async def quick_reply(
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
 
-    text = strip_control_tokens("".join(parts)).strip()
+    raw = strip_control_tokens("".join(parts))
+    if error:
+        log.warning("quick reply failed: %s", error)
     if usage:
         record.add_usage(usage, role="executor")
-    if text:
-        record.add_step("text", detail=text)
-        record.final_text = text
-        record.summary = text
     if used_fallback(provider):
         record.degraded = True
         record.notes.append("the run continued on the fallback provider")
-    if error:
-        log.warning("quick reply failed: %s", error)
-        line = failure_message(messages)
-        if not text:
-            record.add_step("text", detail=line)
-            record.final_text = line
-            record.summary = line
-            await emit({"type": "text", "delta": line})
-        record.add_step("error", detail=line, ok=False)
-        await emit({"type": "error", "message": line})
-    record.finish("error" if error and not text else "finished")
+
+    # Nothing reaches the page until it is known to be an answer: no tool
+    # syntax, no scratchpad, no repeat, and written in the user's script.
+    text = clean_reply(raw, user_text=task, known_names=QUICK_TOOL_NAMES)
+    if not text:
+        text = clean_reply(answer_from_finish_call(raw), user_text=task, known_names=QUICK_TOOL_NAMES)
+    if text.strip().upper() in {"PASS", "SKIP"}:
+        text = ""
+    if not text or not answers_in_the_same_language(text, task):
+        record.final_text = ""
+        record.notes.append("the quick reply was not usable; the full run took it")
+        return record
+
+    record.add_step("text", detail=text)
+    record.final_text = text
+    record.summary = text
+    await emit({"type": "text", "delta": text})
+    record.finish("finished")
     await emit({"type": "meta", **record.meta()})
     await emit({"type": "report", "run_id": record.id, "status": record.status})
     await emit({"type": "done", "run_id": record.id, "status": record.status})
@@ -271,6 +283,33 @@ def _cut_call(raw: str, index: int, prefix: str) -> ToolCall:
         raw_arguments=strip_control_tokens(raw),
         truncated=True,
     )
+
+
+def parse_inline_tool_calls(text: str, known_names) -> list[ToolCall]:
+    """A tool name on its own line, its JSON arguments on the next one."""
+    known = {name.lower() for name in (known_names or ())}
+    calls: list[ToolCall] = []
+    body = strip_control_tokens(text or "")
+    for match in re.finditer(r"^[ \t]*([a-z][a-z0-9_]{1,40})[ \t]*$", body, re.MULTILINE):
+        name = match.group(1)
+        if name not in known:
+            continue
+        rest = body[match.end():]
+        start = rest.find("{")
+        if start < 0 or rest[:start].strip():
+            continue
+        payload, _ = _json_object(rest, start)
+        if not payload:
+            continue
+        calls.append(
+            ToolCall(
+                id=f"inline_{len(calls)}",
+                name=name,
+                arguments=clean_arguments(payload),
+                raw_arguments=json.dumps(payload, ensure_ascii=False),
+            )
+        )
+    return dedupe_calls(calls)
 
 
 def parse_fenced_tool_calls(text: str) -> list[ToolCall]:
@@ -402,7 +441,7 @@ class Agent:
     ) -> RunRecord:
         emit = emit or _noop
         if lifecycle and messages is None and self.prompt_fn is None and is_conversational(task):
-            return await quick_reply(
+            quick = await quick_reply(
                 self.provider,
                 self.settings,
                 task,
@@ -411,6 +450,10 @@ class Agent:
                 session_id=session_id,
                 run_id=run_id,
             )
+            if quick.final_text:
+                return quick
+            # The fast path could not answer cleanly: do the real thing
+            # instead of handing the user an apology.
         record = RunRecord(
             task=task,
             provider=self.provider.name,
@@ -479,8 +522,6 @@ class Agent:
                 ):
                     if event.kind == "text":
                         text_parts.append(event.text)
-                        if self.provider.supports_tools:
-                            await emit({"type": "text", "delta": event.text})
                     elif event.kind == "tool_call" and event.tool_call is not None:
                         calls.append(event.tool_call)
                     elif event.kind == "usage":
@@ -496,19 +537,20 @@ class Agent:
                 record.add_usage(usage, role=self.role)
                 self.budget.spend_tokens(usage, self.role)
 
-            text = strip_control_tokens(
+            raw = strip_control_tokens(
                 "".join(part if isinstance(part, str) else str(part) for part in text_parts)
             )
+            known = set(self.registry.names())
+            calls.extend(parse_inline_tool_calls(raw, known))
             if not self.provider.supports_tools:
-                calls.extend(parse_text_tool_calls(text))
-                text = TOOL_FENCE_RE.sub("", text).strip()
-                if text:
-                    await emit({"type": "text", "delta": text})
+                calls.extend(parse_text_tool_calls(raw))
             elif not calls:
-                fenced = parse_fenced_tool_calls(text)
-                if fenced:
-                    calls.extend(fenced)
-                    text = TOOL_FENCE_RE.sub("", text).strip()
+                calls.extend(parse_fenced_tool_calls(raw))
+            text = clean_reply(raw, user_text=task, known_names=known)
+            if text and not answers_in_the_same_language(text, task) and not calls:
+                text = ""
+            if text:
+                await emit({"type": "text", "delta": text})
             calls = dedupe_calls(calls)
             cut_calls = [call for call in calls if call.truncated]
             if cut_calls:

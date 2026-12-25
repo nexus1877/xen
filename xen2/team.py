@@ -229,7 +229,7 @@ class TeamAgent:
     ) -> RunRecord:
         emit = emit or _noop
         if self.executor_prompt_fn is None and is_conversational(task):
-            return await quick_reply(
+            quick = await quick_reply(
                 self.executor,
                 self.settings,
                 task,
@@ -238,6 +238,8 @@ class TeamAgent:
                 session_id=session_id,
                 run_id=run_id,
             )
+            if quick.final_text:
+                return quick
         record = RunRecord(
             task=task,
             provider="multi",

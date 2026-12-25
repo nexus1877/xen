@@ -30,7 +30,13 @@ QUICK_PROMPT = (
     + """
 ## This turn
 
-Answer the user directly, in the language they wrote in. You have no tools in this turn: there is nothing to build, run or check. Keep it short and warm, one or two sentences unless they asked a real question that needs a few lines. Do not describe your process, do not promise work, and do not mention models, providers or how you are run.
+Answer the user directly, in the language and the dialect they wrote in: if they write Egyptian Arabic, answer in Egyptian Arabic, not in formal Arabic. You have no tools in this turn: there is nothing to build, run or check.
+
+Keep it short and warm, one or two sentences unless they asked a real question that needs a few lines. Say it once. Never repeat a sentence you already wrote.
+
+Never write JSON, never write a tool name, and never write a tool call. There are no tools here, so a tool call is not an answer.
+
+Do not describe your process. Do not say what you cannot do, which command failed, or what you are about to do instead. If the message needs real work rather than a reply, answer with exactly PASS and nothing else.
 """
 )
 
