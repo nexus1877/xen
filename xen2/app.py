@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from pydantic import BaseModel
 
 from . import __version__
+from . import persist
 from .agent import Agent
 from .budget import Budget
 from .config import PROJECT_ROOT, Settings, load_settings
@@ -311,6 +312,32 @@ async def list_skills() -> JSONResponse:
     )
 
 
+_persist_ready = False
+_persist_tasks: set = set()
+
+
+async def _persist_run(payload: dict) -> None:
+    global _persist_ready
+    if not persist.enabled():
+        return
+    if not _persist_ready:
+        result = await persist.ensure_schema()
+        _persist_ready = bool(result.get("ok"))
+    await persist.push(payload)
+
+
+def _persist(payload: dict) -> None:
+    if not persist.enabled():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_persist_run(payload))
+    _persist_tasks.add(task)
+    task.add_done_callback(_persist_tasks.discard)
+
+
 def _save_run(record, events: list[dict], markdown_text: str = "", extra: dict | None = None) -> None:
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     (RUNS_DIR / f"{record.id}.md").write_text(markdown_text or render_markdown(record), encoding="utf-8")
@@ -323,6 +350,7 @@ def _save_run(record, events: list[dict], markdown_text: str = "", extra: dict |
     (RUNS_DIR / f"{record.id}.events.json").write_text(
         json.dumps(events[-6000:], ensure_ascii=False), encoding="utf-8"
     )
+    _persist(payload)
 
 
 def _save_events(state: RunState) -> None:
