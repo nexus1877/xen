@@ -20,7 +20,7 @@ from .protocol import (
     strip_control_tokens,
 )
 from .providers.base import Message, Provider, ToolCall
-from .providers.retry import failure_message, used_fallback
+from .providers.retry import STILL_WORKING, failure_message, used_fallback
 from .runrecord import RunRecord
 from .skills import SkillRegistry
 from .tools import ToolContext, ToolRegistry, ToolResult
@@ -212,6 +212,9 @@ async def quick_reply(
     if not text:
         text = clean_reply(answer_from_finish_call(raw), user_text=task, known_names=QUICK_TOOL_NAMES)
     if text.strip().upper() in {"PASS", "SKIP"}:
+        text = ""
+    if text.strip() in {line for line in STILL_WORKING.values()}:
+        # The route gave up waiting: that is not an answer to show here.
         text = ""
     if not text or not answers_in_the_same_language(text, task):
         record.final_text = ""

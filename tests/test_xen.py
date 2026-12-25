@@ -1426,3 +1426,19 @@ def test_a_route_notice_names_nothing():
 
     assert "hang" not in payload and "chatty" not in payload
     assert "http" not in payload and "429" not in payload
+
+
+def test_the_still_working_line_is_not_an_answer(settings):
+    from xen2.agent import quick_reply
+    from xen2.providers.retry import STILL_WORKING
+
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    record = asyncio.run(quick_reply(_ScriptedProvider([STILL_WORKING["ar"]]), settings, "اهلا", emit=emit))
+
+    assert record.final_text == ""
+    assert not [event for event in events if event.get("type") == "text"]
+    assert "the full run took it" in " ".join(record.notes)
