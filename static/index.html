@@ -120,6 +120,7 @@
     border: 1px solid var(--line); display: grid; place-items: center; font-size: 15px; color: var(--muted);
   }
   .icon-btn:hover { color: var(--text); border-color: #26303f; }
+  .icon-btn.has-token { color: var(--accent); border-color: #2a3b5f; }
   #menuBtn { display: none; }
   .topbar .titles { min-width: 0; flex: 1; }
   .topbar b { font-size: 14px; display: block; }
@@ -310,6 +311,7 @@
         <b>Xen</b>
         <span id="subtitle">connecting…</span>
       </div>
+      <button class="icon-btn" id="tokenBtn" aria-label="Set the access token" title="Set the access token">🔑</button>
     </header>
 
     <section class="runheader" id="runHeader" hidden>
@@ -364,6 +366,40 @@ const rhStatus = $('rhStatus');
 const rhStats = $('rhStats');
 const rhReport = $('rhReport');
 const rhStop = $('rhStop');
+const tokenBtn = $('tokenBtn');
+
+const tokenKey = 'xen.token';
+const getToken = () => localStorage.getItem(tokenKey) || '';
+function markToken() {
+  const saved = Boolean(getToken());
+  tokenBtn.classList.toggle('has-token', saved);
+  tokenBtn.title = saved ? 'Access token saved. Click to change or clear it.' : 'Set the access token';
+  tokenBtn.setAttribute('aria-label', tokenBtn.title);
+}
+function askForToken() {
+  const answer = window.prompt('Xen access token. Leave it empty to clear the saved one.');
+  if (answer === null) return;
+  const value = answer.trim();
+  if (value) localStorage.setItem(tokenKey, value);
+  else localStorage.removeItem(tokenKey);
+  markToken();
+}
+async function apiFetch(url, options = {}) {
+  const send = () => {
+    const headers = new Headers(options.headers || {});
+    const token = getToken();
+    if (token) headers.set('x-xen-token', token);
+    return fetch(url, { ...options, headers });
+  };
+  let res = await send();
+  if (res.status === 401) {
+    askForToken();
+    if (getToken()) res = await send();
+  }
+  return res;
+}
+tokenBtn.addEventListener('click', askForToken);
+markToken();
 
 const productChip = $('productChip');
 const productChipName = $('productChipName');
@@ -489,7 +525,7 @@ function selectProduct(slug) {
 }
 async function loadProducts() {
   try {
-    const res = await fetch('/api/products');
+    const res = await apiFetch('/api/products');
     const data = await res.json();
     state.products = data.products || [];
   } catch (err) {
@@ -578,7 +614,7 @@ function renderEvent(event) {
 
 async function loadConfig() {
   try {
-    const res = await fetch('/api/config');
+    const res = await apiFetch('/api/config');
     const cfg = await res.json();
     state.config = cfg;
     $('subtitle').textContent = `${cfg.skills.length} skills · ${cfg.tools.length} tools`;
@@ -588,7 +624,7 @@ async function loadConfig() {
 }
 async function loadRuns() {
   try {
-    const res = await fetch('/api/runs');
+    const res = await apiFetch('/api/runs');
     const data = await res.json();
     state.runs = data.runs || [];
     renderRuns();
@@ -621,7 +657,7 @@ function renderRuns() {
   }
 }
 async function fetchEvents(id) {
-  const res = await fetch('/api/runs/' + id + '/events');
+  const res = await apiFetch('/api/runs/' + id + '/events');
   if (!res.ok) throw new Error('no transcript');
   return res.json();
 }
@@ -645,7 +681,7 @@ async function openRun(id) {
   renderRuns();
   showRunHeader({ id, status: 'running' });
   try {
-    const metaRes = await fetch('/api/runs/' + id);
+    const metaRes = await apiFetch('/api/runs/' + id);
     const payload = metaRes.ok ? await metaRes.json() : {};
     const run = payload.run || {};
     if (run.task) addUserTurn(run.task);
@@ -689,7 +725,7 @@ async function cancelRun() {
   stopEl.disabled = true;
   rhStop.disabled = true;
   try {
-    await fetch('/api/runs/' + id + '/cancel', { method: 'POST' });
+    await apiFetch('/api/runs/' + id + '/cancel', { method: 'POST' });
     addNotice('Stop requested. Xen finishes the step it is on and writes the report.');
   } catch (err) {
     addNotice('Could not stop the run: ' + err.message);
@@ -777,7 +813,7 @@ async function readStream(res, onEvent, track) {
 
 async function runStatus(runId) {
   try {
-    const res = await fetch('/api/runs/' + encodeURIComponent(runId), { cache: 'no-store' });
+    const res = await apiFetch('/api/runs/' + encodeURIComponent(runId), { cache: 'no-store' });
     if (!res.ok) return 'unknown';
     const data = await res.json();
     return (data.run && data.run.status) || 'unknown';
@@ -790,7 +826,7 @@ async function streamRun(url, body, onEvent) {
   const track = { seq: 0, runId: null, finished: false };
   let error = '';
   try {
-    const res = await fetch(url, {
+    const res = await apiFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -809,7 +845,7 @@ async function streamRun(url, body, onEvent) {
     attempt += 1;
     await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 400 * Math.pow(2, attempt))));
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         '/api/runs/' + encodeURIComponent(track.runId) + '/stream?after=' + track.seq,
         { cache: 'no-store' }
       );
@@ -877,7 +913,7 @@ const APP_VERSION = '2.4.8';
 
 async function checkVersion() {
   try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
+    const res = await apiFetch('/api/health', { cache: 'no-store' });
     const data = await res.json();
     if (data.version && data.version !== APP_VERSION) {
       if (sessionStorage.getItem('xen.reloaded') === data.version) return;
