@@ -1294,3 +1294,108 @@ def test_a_native_provider_answering_in_the_text_protocol_is_still_understood(se
     record = asyncio.run(agent.run("write hybrid.txt"))
     assert record.status == "finished"
     assert (settings.workspace / "hybrid.txt").read_text() == "ok\n"
+
+
+class _ScriptedProvider(Provider):
+    name = "scripted"
+    model = "scripted-model"
+    supports_tools = False
+    offline = False
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.turn = 0
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        reply = self.replies[min(self.turn, len(self.replies) - 1)]
+        self.turn += 1
+        yield StreamEvent.say(reply)
+
+    async def aclose(self):
+        return None
+
+
+def _run_with_reply(settings, reply, task):
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    agent = Agent(_ScriptedProvider([reply]), build_registry(), skills, settings)
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    record = asyncio.run(agent.run(task, emit=emit))
+    said = "".join(e.get("delta", "") for e in events if e.get("type") == "text")
+    return record, said, events
+
+
+def test_a_stray_finish_call_still_says_the_answer(settings):
+    reply = '{"name": "finish", "arguments": {"summary": "إزيك يا سطا؟ عايز أي خدمة؟"}}'
+    record, said, _ = _run_with_reply(settings, reply, "إزيك يا سطا؟")
+
+    assert said == "إزيك يا سطا؟ عايز أي خدمة؟"
+    assert record.final_text == said
+    assert "finish" not in said
+
+
+def test_tool_json_never_reaches_the_chat(settings):
+    reply = (
+        "run_shell\n"
+        '{"command": "python3 -c \'print(1)\'"}\n'
+        "todo\n"
+        '{"items": ["write it", "run it"]}\n'
+    )
+    record, said, _ = _run_with_reply(settings, reply, "اهلا")
+
+    assert "{" not in said and "}" not in said
+    assert "run_shell" not in said and "todo" not in said
+
+
+def test_a_repeated_sentence_appears_once(settings):
+    reply = "أهلاً بك! كيف أقدر أساعدك؟ أهلاً بك! كيف أقدر أساعدك؟"
+    _, said, _ = _run_with_reply(settings, reply, "اهلا")
+
+    assert said == "أهلاً بك! كيف أقدر أساعدك؟"
+
+
+def test_scratchpad_and_foreign_script_are_dropped(settings):
+    reply = (
+        "أهلاً بك يا يوسف.\n"
+        "The command `git` is not available in the environment. I will send the message again without trying to run `git`.\n"
+        "안녕하세요\n"
+        "كيف أقدر أساعدك اليوم؟"
+    )
+    _, said, _ = _run_with_reply(settings, reply, "اهلا")
+
+    assert "not available in the environment" not in said
+    assert "안녕" not in said
+    assert "أهلاً بك" in said and "كيف أقدر أساعدك" in said
+
+
+def test_an_unusable_fast_reply_falls_through_to_the_real_run(settings):
+    from xen2.providers.retry import failure_message
+
+    skills = SkillRegistry([ROOT / "xen2" / "skills"])
+    provider = _ScriptedProvider(['{"name": "finish", "arguments": {}}', "print(1)"])
+    agent = Agent(provider, build_registry(), skills, settings)
+    events: list[dict] = []
+
+    async def emit(event):
+        events.append(event)
+
+    record = asyncio.run(agent.run("اهلا", emit=emit))
+    said = "".join(e.get("delta", "") for e in events if e.get("type") == "text")
+
+    assert failure_message([Message("user", "اهلا")]) not in said
+    assert provider.turn >= 1
+    assert record.final_text != ""
+
+
+def test_inline_tool_calls_are_executed_not_printed(settings):
+    from xen2.agent import parse_inline_tool_calls
+
+    text = 'run_shell\n{"command": "echo hi"}\n'
+    calls = parse_inline_tool_calls(text, {"run_shell", "todo"})
+
+    assert len(calls) == 1
+    assert calls[0].name == "run_shell"
+    assert calls[0].arguments == {"command": "echo hi"}
