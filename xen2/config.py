@@ -83,6 +83,7 @@ class Settings:
     cf_account_id: str = field(default_factory=lambda: _env("CLOUDFLARE_ACCOUNT_ID"))
     cf_api_token: str = field(default_factory=lambda: _env("CLOUDFLARE_API_TOKEN"))
     cf_model: str = field(default_factory=lambda: _env("XEN_CF_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"))
+    cf_lora: str = field(default_factory=lambda: _env("XEN_CF_LORA"))
     cf_base_url: str = field(default_factory=lambda: _env("XEN_CF_BASE_URL", "https://api.cloudflare.com/client/v4"))
 
     gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY"))
