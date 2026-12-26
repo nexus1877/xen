@@ -35,6 +35,7 @@ def _raw_provider(settings: Settings, name: str, role: str, model: str = "") -> 
             api_token=settings.cf_api_token,
             model=chosen,
             base_url=settings.cf_base_url,
+            lora=settings.cf_lora,
         )
     if name == "gemini":
         return GeminiProvider(

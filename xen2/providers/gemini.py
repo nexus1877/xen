@@ -45,28 +45,31 @@ class GeminiProvider(OpenAICompatProvider):
 
     async def probe(self) -> dict[str, Any]:
         if not self.api_key:
-            return {"ok": False, "error": "missing GEMINI_API_KEY"}
+            return {"ok": False, "model": self.model, "error": "missing GEMINI_API_KEY"}
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": "Reply with the single word: ready"}],
+            "max_tokens": 8,
+            "temperature": 0,
+        }
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.get(f"{self.base_url}/models", headers=self._headers())
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                response = await client.post(f"{self.url}", headers=self._headers(), json=payload)
             body = response.text[:800]
             if response.status_code >= 400:
-                return {"ok": False, "status": response.status_code, "error": body}
-            names: list[str] = []
+                return {
+                    "ok": False,
+                    "status": response.status_code,
+                    "model": self.model,
+                    "error": body,
+                }
+            reply = ""
             try:
-                for entry in (response.json().get("data") or [])[:40]:
-                    name = str(entry.get("id") or "")
-                    if name:
-                        names.append(name)
+                choices = response.json().get("choices") or []
+                if choices:
+                    reply = str(((choices[0].get("message") or {}).get("content")) or "").strip()
             except ValueError:
-                names = []
-            listed = self.model in names if names else True
-            return {
-                "ok": True,
-                "status": response.status_code,
-                "model": self.model,
-                "model_listed": listed,
-                "models": names[:12],
-            }
+                reply = ""
+            return {"ok": True, "status": response.status_code, "model": self.model, "reply": reply[:40]}
         except httpx.HTTPError as exc:
-            return {"ok": False, "error": f"network: {exc}"}
+            return {"ok": False, "model": self.model, "error": f"network: {exc}"}

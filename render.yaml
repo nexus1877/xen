@@ -35,13 +35,13 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: XEN_GEMINI_MODEL
-        value: gemini-helium
+        value: gemini-flash-latest
       - key: XEN_MAX_STEPS
-        value: "20"
+        value: "50"
       - key: XEN_MAX_TOTAL_STEPS
-        value: "40"
+        value: "120"
       - key: XEN_CONTEXT_TOKENS
-        value: "12000"
+        value: "24000"
       - key: XEN_PROVIDER_RETRIES
         value: "2"
       - key: XEN_MAX_CONCURRENT_RUNS
