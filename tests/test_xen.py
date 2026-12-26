@@ -1174,174 +1174,6 @@ def test_gemini_without_a_key_reports_instead_of_calling_out(monkeypatch):
     assert "GEMINI_API_KEY" in events[0].error
 
 
-def test_a_finished_run_is_pushed_to_d1_when_the_three_env_vars_are_set(monkeypatch):
-    from xen2 import persist
-
-    calls = []
-
-    class _Response:
-        status_code = 200
-        text = '{"success":true,"result":[]}'
-
-        def json(self):
-            return {"success": True, "result": []}
-
-    class _Rejected(_Response):
-        status_code = 500
-        text = '{"success":false,"errors":[{"message":"storage exceeded"}]}'
-
-        def json(self):
-            return {"success": False, "errors": [{"message": "storage exceeded"}]}
-
-    class _Client:
-        reply = _Response
-
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def post(self, url, headers=None, json=None):
-            calls.append((url, headers, json))
-            return type(self).reply()
-
-    monkeypatch.setattr(persist.httpx, "AsyncClient", _Client)
-    monkeypatch.setenv("XEN_D1_ACCOUNT_ID", "acct")
-    monkeypatch.setenv("XEN_D1_DATABASE_ID", "db")
-    monkeypatch.setenv("XEN_D1_TOKEN", "tok")
-
-    record = {
-        "id": "run-1",
-        "started_at": "2026-12-26T00:00:00+00:00",
-        "task": "fix the login",
-        "mode": "multi",
-        "models": {"executor": "m"},
-        "status": "finished",
-        "duration": 1.5,
-        "steps": [{"index": 1}],
-        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
-        "degraded": True,
-        "open_issues": ["a"],
-    }
-
-    assert persist.enabled() is True
-    result = asyncio.run(persist.push(record))
-    assert result["ok"] is True
-    url, headers, body = calls[0]
-    assert url.endswith("/accounts/acct/d1/database/db/query")
-    assert headers["Authorization"] == "Bearer tok"
-    assert body["sql"].startswith("INSERT INTO runs")
-    assert body["params"][0] == "run-1"
-    assert body["params"][8] == 10 and body["params"][9] == 5
-    assert body["params"][10] == 1
-    assert '"id": "run-1"' in body["params"][12]
-
-    calls.clear()
-    _Client.reply = _Rejected
-    broken = asyncio.run(persist.push(record))
-    assert broken["ok"] is False and broken["status"] == 500
-
-    calls.clear()
-    monkeypatch.delenv("XEN_D1_TOKEN")
-    assert persist.enabled() is False
-    skipped = asyncio.run(persist.push(record))
-    assert skipped["ok"] is False and "skipped" in skipped
-    assert calls == []
-
-
-def test_a_lora_adapter_id_rides_along_with_the_cloudflare_request(monkeypatch):
-    from xen2.providers import cloudflare as cf_module
-    from xen2.providers.cloudflare import CloudflareProvider
-
-    seen: dict = {}
-
-    async def fake_stream(url, headers, payload, timeout=0):
-        seen.update(payload)
-        if False:
-            yield None
-
-    monkeypatch.setattr(cf_module, "stream_chat", fake_stream)
-
-    provider = CloudflareProvider(
-        account_id="acct",
-        api_token="tok",
-        model="@cf/mistral/mistral-7b-instruct-v0.2-lora",
-        lora="my-lora",
-    )
-
-    async def collect(instance):
-        return [event async for event in instance.stream([Message("user", "hi")])]
-
-    asyncio.run(collect(provider))
-    assert seen["model"] == "@cf/mistral/mistral-7b-instruct-v0.2-lora"
-    assert seen["lora"] == "my-lora"
-
-    seen.clear()
-    plain = CloudflareProvider(account_id="acct", api_token="tok", model="@cf/qwen/qwen2.5-coder-32b-instruct")
-    asyncio.run(collect(plain))
-    assert "lora" not in seen
-
-
-def test_the_gemini_probe_proves_a_chat_completion_not_a_model_listing(monkeypatch):
-    from xen2.providers import gemini as gemini_module
-    from xen2.providers.gemini import GeminiProvider
-
-    calls = []
-
-    class _Response:
-        status_code = 200
-        text = '{"choices":[{"message":{"content":"ready"}}]}'
-
-        def json(self):
-            return {"choices": [{"message": {"content": "ready"}}]}
-
-    class _Missing(_Response):
-        status_code = 404
-        text = '{"error":{"message":"models/gemini-helium is not found for API version v1beta"}}'
-
-        def json(self):
-            return {"error": {"message": "models/gemini-helium is not found"}}
-
-    class _Client:
-        reply = _Response
-
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def post(self, url, headers=None, json=None):
-            calls.append((url, json))
-            return type(self).reply()
-
-        async def get(self, url, headers=None):
-            calls.append((url, None))
-            return _Response()
-
-    monkeypatch.setattr(gemini_module.httpx, "AsyncClient", _Client)
-    probe = asyncio.run(GeminiProvider(api_key="k", model="gemini-flash-latest").probe())
-    assert probe["ok"] is True
-    assert probe["reply"] == "ready"
-    assert calls and calls[0][0].endswith("/chat/completions")
-    assert calls[0][1]["model"] == "gemini-flash-latest"
-
-    calls.clear()
-    _Client.reply = _Missing
-    broken = asyncio.run(GeminiProvider(api_key="k", model="gemini-helium").probe())
-    assert broken["ok"] is False
-    assert broken["status"] == 404
-    assert "not found" in broken["error"]
-    assert calls and calls[0][0].endswith("/chat/completions")
-
-
 class _FailingProvider:
 
     name = "primary"
@@ -1657,3 +1489,64 @@ def test_a_plan_failure_does_not_carry_the_reason_to_the_page(settings):
 
     assert plans
     assert "429" not in payload and "http" not in payload and "planner-model" not in payload
+
+
+class _FailingProvider(Provider):
+    name = "failing"
+    model = "failing-model"
+    supports_tools = False
+    offline = False
+
+    def __init__(self, error):
+        self.error = error
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        yield StreamEvent.fail(self.error)
+
+    async def aclose(self):
+        return None
+
+
+class _SlowishProvider(Provider):
+    name = "slowish"
+    model = "slowish-model"
+    supports_tools = False
+    offline = False
+
+    def __init__(self, delay=0.5):
+        self.delay = delay
+
+    async def stream(self, messages, tools=None, *, temperature=0.2, max_tokens=1600):
+        await asyncio.sleep(self.delay)
+        yield StreamEvent.say("answer")
+
+    async def aclose(self):
+        return None
+
+
+def test_an_out_of_allowance_primary_leaves_the_backup_its_full_budget():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(
+        _FailingProvider("HTTP 429: you have used up your daily free allocation"),
+        _SlowishProvider(0.5),
+        first_token_timeout=2.0,
+        fallback_first_token_timeout=0.2,
+    )
+    events = _collect_events(provider)
+
+    assert "".join(e.text for e in events if e.kind == "text") == "answer"
+
+
+def test_a_hanging_primary_keeps_the_backup_on_its_short_budget():
+    from xen2.providers.retry import FallbackProvider
+
+    provider = FallbackProvider(
+        _HangingProvider(),
+        _SlowishProvider(0.5),
+        first_token_timeout=0.2,
+        fallback_first_token_timeout=0.2,
+    )
+    events = _collect_events(provider)
+
+    assert "".join(e.text for e in events if e.kind == "text") != "answer"

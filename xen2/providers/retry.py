@@ -279,8 +279,13 @@ class FallbackProvider(Provider):
         self.used_fallback = True
         self.model = self.secondary.model
         self.supports_tools = self.secondary.supports_tools
+        # When the primary is out of allowance there is no route behind the
+        # backup, so it gets the full budget instead of the short one.
+        budget = self.fallback_first_token_timeout
+        if classify(reason) == "quota" and self.first_token_timeout > budget:
+            budget = self.first_token_timeout
         async for event in self._secondary_events(
-            messages, tools, temperature=temperature, max_tokens=max_tokens
+            messages, tools, temperature=temperature, max_tokens=max_tokens, timeout=budget
         ):
             yield event
 
@@ -291,12 +296,14 @@ class FallbackProvider(Provider):
         *,
         temperature: float,
         max_tokens: int,
+        timeout: float | None = None,
     ) -> AsyncIterator[StreamEvent]:
         stream = self.secondary.stream(
             messages, tools, temperature=temperature, max_tokens=max_tokens
         )
         iterator = stream.__aiter__()
-        timeout = self.fallback_first_token_timeout
+        if timeout is None:
+            timeout = self.fallback_first_token_timeout
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while True:
